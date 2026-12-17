@@ -4657,8 +4657,17 @@ async function showAbout(tab = 'about') {
    window (see capture-target in main.js). Both go into one analyser, locally. If nothing can be
    heard, the visualizers fall back to the simulated beat. */
 const AUD = { ctx: null, src: null, mix: null, an: null, freq: null, time: null, start: null, ok: false, heardAt: 0, srcs: {}, busy: {} };
+function canSilentDisplayCapture() {
+  if (window.desktop?.platform === 'linux') return false;
+  // Tauri webviews (e.g. Windows WebView2) cannot silently intercept getDisplayMedia
+  // like Electron's setDisplayMediaRequestHandler, so calling it pops up an OS
+  // screen/audio share prompt on launch and playback. Fall back to the simulated beat.
+  if (window.__TAURI__ || window.__TAURI_INTERNALS__) return false;
+  return !!(window.desktop?.captureTarget && navigator.mediaDevices?.getDisplayMedia);
+}
 // listen to one of Soranix's windows: 'page' or 'ytm'
 async function audioListen(which) {
+  if (!canSilentDisplayCapture() || !AUD.ctx) return false;
   if (AUD.srcs[which] || AUD.busy[which]) return !!AUD.srcs[which];
   AUD.busy[which] = true;
   try {
@@ -4685,8 +4694,7 @@ async function audioListen(which) {
 // startup) waits for the same answer, instead of getting "no" and the simulated beat for good.
 function startAudioCapture() { return AUD.start ||= audioStart(); }
 async function audioStart() {
-  if (window.desktop?.platform === 'linux') return false;
-  if (!window.desktop?.captureTarget || !navigator.mediaDevices?.getDisplayMedia) return false;
+  if (!canSilentDisplayCapture()) return false;
   AUD.ctx = new AudioContext();
   // every window's sound goes into one node (AUD.src), which the analyser, MilkDrop and the lyrics listener use
   AUD.mix = AUD.ctx.createGain();
@@ -4731,7 +4739,7 @@ function drawRealVis(c, W, H) {
     if (vis.peaks[i] > 0.02) { c.fillStyle = visPeakColor(); c.fillRect(x, H - 1 - Math.round(vis.peaks[i] * (H - 1)), 3, 1); }
   }
 }
-if (window.desktop) setTimeout(() => startAudioCapture(), 1500);
+if (window.desktop && canSilentDisplayCapture()) setTimeout(() => startAudioCapture(), 1500);
 
 /* ------------------------------------------------------------------ MilkDrop (Butterchurn)
    Butterchurn is an open-source WebGL remake of MilkDrop that runs the original presets. */
