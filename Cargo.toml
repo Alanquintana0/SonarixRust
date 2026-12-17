@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/soranix-core", "src-tauri"]
+default-members = ["crates/soranix-core"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.349"
+edition = "2021"
+license = "MIT"

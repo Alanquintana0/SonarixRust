@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Soranix</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- the desktop app draws its windows on a see-through layer: say so before the first paint, or the
+     whole screen area flashes the browser background for a moment while the page (re)loads -->
+<script src="tauri-bridge.js"></script>
+<script>if (window.desktop) document.documentElement.classList.add('desktop');</script>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="64x64" href="icons/icon-64.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#2c2d40">
+</head>
+<body>
+<div id="desktop">
+
+  <!-- ============ MAIN WINDOW (275 x 116) ============ -->
+  <div class="win classic" id="w-main" data-win="main">
+    <div class="zoom">
+      <div class="title">
+        <span class="tbtn" data-act="menu" title="Menu">&#8801;</span>
+        <span class="ridge"></span><span class="tname" data-px="SORANIX">SORANIX</span><span class="ridge"></span>
+        <span class="tbtn" data-act="mini" title="Mini mode (Ctrl+M)">&#9644;</span>
+        <span class="tbtn" data-act="minimize" title="Minimize">&#8211;</span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body main-body">
+        <div class="lcd" id="lcd">
+          <div class="clutter"><i data-px data-cl="o" title="Options menu">O</i><i data-px data-cl="a" title="Toggle Always On Top">A</i><i data-px data-cl="i" title="Song info (release date, album, track...)">I</i><i data-px data-cl="d" title="Toggle Doublesize Mode">D</i><i data-px data-cl="v" title="Visualization menu">V</i></div>
+          <span id="playstate" class="playstate stopped"></span>
+          <canvas id="timecv" width="64" height="16" title="Click: elapsed / remaining"></canvas>
+          <canvas id="viscv" width="76" height="16" title="Click: change visualizer style  |  Double-click: MilkDrop"></canvas>
+        </div>
+        <div class="marquee" id="marquee"><span id="marqtext">SORANIX</span></div>
+        <span class="lcdbox" id="kbps"></span><span class="lbl" style="left:129px" data-px>kbps</span>
+        <span class="lcdbox" id="khz"></span><span class="lbl" style="left:168px" data-px>kHz</span>
+        <span class="ind" id="ind-mono" data-px>mono</span><span class="ind" id="ind-stereo" data-px>stereo</span>
+        <div class="hslider vol" id="vol" title="Volume"><div class="hthumb"></div></div>
+        <div class="hslider bal" id="bal" title="Balance (look only)"><div class="hthumb"></div></div>
+        <span class="led-btn" id="tog-eqz" title="Equalizer (Alt+G)"><i></i><span data-px>EQ</span></span>
+        <span class="led-btn" id="tog-pl" title="Playlist"><i></i><span data-px>PL</span></span>
+        <div class="posbar" id="seek" title="Seek"><div class="posthumb"></div></div>
+        <button class="tb" id="b-prev" title="Previous (Z)"></button>
+        <button class="tb" id="b-play" title="Play (X)"></button>
+        <button class="tb" id="b-pause" title="Pause (C)"></button>
+        <button class="tb" id="b-stop" title="Stop (V)"></button>
+        <button class="tb" id="b-next" title="Next (B)"></button>
+        <button class="tb" id="b-eject" title="Open library (L)"></button>
+        <span class="led-btn" id="tog-shuf" title="Shuffle (S)"><i></i><span data-px>SHUFFLE</span></span>
+        <span class="led-btn" id="tog-rep" title="Repeat (R)"><i></i><b>&#8635;</b></span>
+        <span class="badge" id="acct" title="Show / hide the Spotify library"></span>
+      </div>
+      <!-- mini mode: the player as one slim bar (Ctrl+M) -->
+      <div class="mini-body">
+        <span class="mini-time" id="mini-time" title="Click: elapsed / remaining"></span>
+        <div class="mini-marq" id="mini-marq" title="Double-click: back to the full player"><span id="mini-text"></span></div>
+        <button class="mb" data-m="prev" title="Previous"></button><button class="mb" data-m="play" title="Play"></button><button class="mb" data-m="pause" title="Pause"></button><button class="mb" data-m="stop" title="Stop"></button><button class="mb" data-m="next" title="Next"></button>
+        <div class="mini-vol" id="mvol" title="Volume"><i></i></div>
+        <div class="mini-seek" id="mseek" title="Seek"><i></i></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ UP NEXT (275 x 116, where the equalizer used to be) ============ -->
+  <div class="win classic" id="w-eq" data-win="eq">
+    <div class="zoom">
+      <div class="title">
+        <span class="ridge"></span><span class="tname" data-px="SORANIX UP NEXT">SORANIX UP NEXT</span><span class="ridge"></span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body upn-body">
+        <div class="upn-list" id="upn-list" tabindex="0"></div>
+        <div class="upn-foot">
+          <span class="pb" id="upn-refresh" title="Load the queue again" data-px>RELOAD</span>
+          <span class="pb" id="upn-add" title="Open the library to queue songs (right-click a song > Add to queue)" data-px>ADD</span>
+          <span class="pb" id="upn-queue" title="Show the songs you queued yourself" data-px>QUEUE</span>
+          <span class="upn-count" id="upn-count"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ EQUALIZER (275 x 116, Winamp's layout) ============ -->
+  <div class="win classic hidden" id="w-eqz" data-win="eqz">
+    <div class="zoom">
+      <div class="title">
+        <span class="ridge"></span><span class="tname" data-px="SORANIX EQUALIZER">SORANIX EQUALIZER</span><span class="ridge"></span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body eq-body" id="eqz-body">
+        <span class="led-btn" id="eq-on" title="Equalizer on / off"><i></i><span data-px>ON</span></span>
+        <span class="led-btn" id="eq-auto" title="Auto: remember the equalizer for each song (what you set while a song plays comes back when it plays again; other songs keep your normal settings)"><i></i><span data-px>AUTO</span></span>
+        <canvas id="eqcv" width="113" height="19" title="What the equalizer plays (the bands' combined curve)"></canvas>
+        <span class="plain-btn" id="eq-presets" title="Presets: Winamp's and your own"><span data-px>PRESETS</span></span>
+        <div class="eqguides" style="left:12px;width:14px"></div><div class="eqguides" style="left:62px;width:198px"></div>
+        <span class="db" style="top:26px" data-px>+12db</span><span class="db" style="top:52px" data-px>+0db</span><span class="db" style="top:79px" data-px>-12db</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ VISUALIZER (a big analyser, several looks) ============ -->
+  <div class="win classic hidden" id="w-vz" data-win="vz">
+    <div class="zoom">
+      <div class="title">
+        <span class="ridge"></span><span class="tname" data-px="VISUALIZER">VISUALIZER</span><span class="ridge"></span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body upn-body">
+        <canvas id="vz-cv" title="Click: next look. Right-click: pick a look"></canvas>
+        <div class="upn-foot">
+          <span class="pb" id="vz-prev" title="Previous look" data-px>PREV</span>
+          <span class="pb" id="vz-next" title="Next look" data-px>NEXT</span>
+          <span class="pb" id="vz-rand" title="A look at random" data-px>RANDOM</span>
+          <span class="upn-count" id="vz-name"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ QUEUE (songs you added with "Add to queue") ============ -->
+  <div class="win classic hidden" id="w-qu" data-win="qu">
+    <div class="zoom">
+      <div class="title">
+        <span class="ridge"></span><span class="tname" data-px="SORANIX QUEUE">SORANIX QUEUE</span><span class="ridge"></span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body upn-body">
+        <div class="upn-list" id="qu-list" tabindex="0"></div>
+        <div class="upn-foot">
+          <span class="pb" id="qu-add" title="Open the library to queue songs (right-click a song > Add to queue)" data-px>ADD</span>
+          <span class="pb" id="qu-clear" title="Forget this list (Spotify can't remove songs from its queue)" data-px>CLEAR</span>
+          <span class="upn-count" id="qu-count"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ PLAYLIST ============ -->
+  <div class="win classic" id="w-pl" data-win="pl">
+    <div class="zoom">
+      <div class="title">
+        <span class="ridge"></span><span class="tname" data-px="SORANIX PLAYLIST">SORANIX PLAYLIST</span><span class="ridge"></span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body pl-body">
+        <div class="pllist" id="pllist" tabindex="0"></div>
+        <div class="plfoot">
+          <span class="pb" id="pl-add" title="Open library to add songs" data-px>ADD</span>
+          <span class="pb" id="pl-rem" title="Remove selected (Del)" data-px>REM</span>
+          <span class="pb" id="pl-sel" title="Select all (Ctrl+A)" data-px>SEL</span>
+          <span class="pb" id="pl-misc" title="Sort and shuffle" data-px>MISC</span>
+          <div class="plmid">
+            <span class="pltime" id="pltime">0:00/0:00</span>
+            <div class="mini">
+              <span data-t="prev" title="Previous"></span><span data-t="play" title="Play"></span><span data-t="pause" title="Pause"></span><span data-t="stop" title="Stop"></span><span data-t="next" title="Next"></span><span data-t="eject" title="Library"></span>
+            </div>
+          </div>
+          <span class="plcur" id="plcur">:</span>
+          <span class="pb two" id="pl-my" title="My playlists: your own lists, Spotify and YouTube Music songs together"><span data-px>MY</span><span data-px>LISTS</span></span>
+          <span class="pb two" id="pl-list" title="List options"><span data-px>LIST</span><span data-px>OPTS</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ MY PLAYLISTS (your own lists, Spotify + YouTube Music) ============ -->
+  <div class="win lib mxwin hidden" id="w-mx" data-win="mx">
+    <div class="title">
+      <span class="ridge"></span><span class="tname">SORANIX MY PLAYLISTS</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body mx-body">
+      <div class="mx-main">
+        <div class="mx-lists" id="mx-lists"></div>
+        <div class="mx-right">
+          <div class="mx-headrow"><div class="mx-head" id="mx-head"></div><button class="np-dl mx-dlico" id="mx-dlico" title="Download this list's songs as audio files">&#x2913;</button></div>
+          <div class="mx-songs" id="mx-songs"></div>
+        </div>
+      </div>
+      <div class="mx-foot">
+        <button class="btn sm" id="mx-new" title="A new, empty list">New</button>
+        <button class="btn sm" id="mx-save" title="Save the songs in the playlist window as a new list">Save playlist window</button>
+        <button class="btn sm" id="mx-play" title="Put this list in the playlist window and play it">Play</button>
+        <button class="btn sm" id="mx-add" title="Add this list to the end of the playlist window">Add to playlist window</button>
+        <button class="btn sm" id="mx-ren">Rename</button>
+        <button class="btn sm" id="mx-del">Delete</button>
+        <button class="btn sm" id="mx-imp" title="Make a list from a playlist file (CSV from TuneMyMusic, Exportify and the like): each song is found on YouTube Music">Import...</button>
+        <button class="btn sm" id="mx-dl" title="Save this list's songs as audio files (M4A or MP3) on this PC">Download...</button>
+        <button class="btn sm" id="mx-sclink" title="Download from a SoundCloud link: a song, playlist, album, someone's tracks or likes">SoundCloud link...</button>
+        <span class="mx-note">Spotify green, YouTube Music red, SoundCloud orange, Local blue. Drag songs here from the library.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ MEDIA LIBRARY ============ -->
+  <div class="win lib" id="w-lib" data-win="lib">
+    <div class="title">
+      <span class="ridge"></span><span class="tname">SORANIX LIBRARY</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body lib-body">
+      <div class="login" id="login">
+        <h2>Connect your Spotify account</h2>
+        <div class="login-modes" id="login-modes">
+          <button class="btn login-tab on" id="lt-free" type="button">Spotify Free (no Client ID)</button>
+          <button class="btn login-tab" id="lt-prem" type="button">Spotify Premium (Client ID)</button>
+        </div>
+        <div class="login-pane" id="lp-free">
+          <p class="note">Use your Spotify library, playlists, Liked Songs and search with <b>no Premium</b> and <b>no Client ID</b>. Sound plays through YouTube Music.</p>
+          <p class="note">Signs in on Spotify's own web page (<code>open.spotify.com</code>); Soranix never sees your password. Works for both free and Premium accounts.</p>
+          <div class="loginrow">
+            <button class="btn" id="b-login-free" type="button">Sign in with Spotify Free</button>
+          </div>
+        </div>
+        <div class="login-pane hidden" id="lp-prem">
+          <ol>
+            <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and click <b>Create app</b>.</li>
+            <li>Add this <b>Redirect URI</b> exactly:<br><code id="redir"></code></li>
+            <li>In the app, open <b>User Management</b> and add the email of each Spotify account you'll sign in with (yours too).</li>
+            <li>Copy the app's <b>Client ID</b> and paste it here:</li>
+          </ol>
+          <div class="loginrow">
+            <input id="cid" placeholder="Client ID" spellcheck="false" autocomplete="off">
+            <button class="btn" id="b-login">Connect</button>
+          </div>
+          <p class="note">Needs Spotify Premium. Your login happens on Spotify's own page; this app never sees your password.</p>
+        </div>
+        <p class="err" id="loginerr"></p>
+      </div>
+      <div class="libmain" id="libmain">
+        <div class="treecol"><div class="treehead" id="treehead"></div><div class="tree" id="tree"></div></div>
+        <div class="libsplit" id="libsplit" title="Drag to resize the sidebar"></div>
+        <div class="pane">
+          <div class="searchbar">
+            <button class="btn sm" id="lib-back" title="Back">&#9664;</button>
+            <input id="q" placeholder="Search songs, artists, albums, playlists..." spellcheck="false">
+            <button class="btn sm" id="b-search">Search</button>
+            <button class="btn sm" id="b-searchcmd" title="Search commands" aria-label="Search commands">?</button>
+          </div>
+          <div class="tabs" id="tabs"></div>
+          <div class="viewhead" id="viewhead"></div>
+          <div class="tablewrap"><table class="grid" id="grid"><thead></thead><tbody></tbody></table></div>
+          <div class="libfoot">
+            <button class="btn" id="lib-play">Play</button>
+            <button class="btn" id="lib-enq">Enqueue</button>
+            <button class="btn" id="lib-more">More</button>
+            <button class="btn" id="lib-newmix" title="A fresh mix (2 Spotify requests)" style="display:none">New mix</button>
+            <button class="btn" id="lib-sort" title="The order of your stations here and in the sidebar" style="display:none">Sort</button>
+            <span class="libstatus" id="libstatus"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ NOW PLAYING (cover art + lyrics) ============ -->
+  <div class="win lib lyr hidden" id="w-lyr" data-win="lyr">
+    <div class="title">
+      <span class="ridge"></span><span class="tname">SORANIX NOW PLAYING</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body lyr-body">
+      <div class="np-tabs">
+        <span class="npbtn" id="np-cover" title="Show / hide the cover art"><i></i>Cover art</span>
+        <span class="npbtn" id="np-lyr" title="Show / hide the lyrics"><i></i>Lyrics</span>
+        <span class="npbtn" id="np-video" title="Show the music video instead of the cover (YouTube Music)"><i></i>Video</span>
+        <span class="npbtn" id="np-chat" title="Show / hide song comments"><i></i>Comments</span>
+        <span class="np-dl" id="np-dl" title="Download this song as an audio file (M4A or MP3)">&#x2913;</span>
+        <span class="lcdtag" id="lyr-mode"></span>
+      </div>
+      <div class="np-art" id="np-art"><img id="np-img" alt=""><img id="np-vid" alt=""></div>
+      <div class="np-info"><div class="np-title" id="np-title">Nothing playing</div><div class="np-artist" id="np-artist"></div></div>
+      <div class="lyr-text" id="lyr-text"><div class="lyr-msg">Play a song and its lyrics show up here.</div></div>
+      <div class="lyr-foot">
+        <button class="btn sm" id="lyr-early" title="Lyrics come too early: show them 0.1s later">&#9664;</button>
+        <span class="lcdtag" id="lyr-off">0.0s</span>
+        <button class="btn sm" id="lyr-sync" title="Tap to sync (Smart lyrics): press, then click the line being sung right now; click a second, later line for the speed. Kept for this song.">Sync</button>
+        <button class="btn sm" id="lyr-late" title="Lyrics come too late: show them 0.1s sooner">&#9654;</button>
+        <button class="btn sm" id="lyr-retry" title="Search the lyrics yourself: type the song and artist, then pick the right ones">Search</button>
+        <button class="btn sm" id="lyr-theme" title="Lyrics theme">Theme</button>
+        <span class="lyr-src">lyrics: lrclib.net</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ MILKDROP (Butterchurn) ============ -->
+  <div class="win lib mdwin hidden" id="w-md" data-win="md">
+    <div class="title">
+      <span class="ridge"></span><span class="tname">SORANIX MILKDROP</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body md-body">
+      <div class="md-stage" id="md-stage" title="Double-click for fullscreen">
+        <canvas id="mdcv"></canvas>
+        <div class="md-overlays" id="md-overlays">
+          <div class="md-lyr" id="md-lyr"><div class="cur"></div><div class="nxt"></div></div>
+          <div class="md-chat" id="md-chat"></div>
+          <div class="md-msg" id="md-msg" role="status"><div id="md-status"></div><div id="md-hint"></div></div>
+        </div>
+      </div>
+      <div class="md-bar" id="md-bar">
+        <button class="btn sm" id="md-prev" title="Previous preset">&#9664;</button>
+        <button class="btn sm" id="md-next" title="Next preset">&#9654;</button>
+        <button class="btn sm" id="md-rand" title="Random preset">Random</button>
+        <span class="npbtn" id="md-auto" title="Change preset every 20 seconds"><i></i>Auto</span>
+        <span class="npbtn" id="md-lyrics" title="Show the song's lyrics on the visualizer"><i></i>Lyrics</span>
+        <button class="btn sm md-fav" id="md-fav" title="Add this preset to your favorites (F)">&#9734;</button>
+        <button class="btn sm" id="md-favs" title="Your favorite presets: pick one to play it">&#9660;</button>
+        <span class="md-name" id="md-name"></span>
+        <button class="btn sm" id="md-full" title="Fullscreen (Esc to leave)">Full</button>
+        <button class="btn sm" id="md-dual" title="Span two screens (Esc to leave)" hidden>Dual</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ SONG COMMENTS ============ -->
+  <div class="win lib chatwin hidden" id="w-chat" data-win="chat">
+    <div class="title">
+      <span class="ridge"></span><span class="tname">SORANIX COMMENTS</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body chat-body" id="chat-body">
+      <div class="chat-topic" id="chat-topic">* Not in a channel</div>
+      <div class="chat-log" id="chat-log" tabindex="0"></div>
+      <div class="chat-input-row" id="chat-input-row">
+        <span class="chat-my-ts" id="chat-my-ts" title="Your comment will be pinned to this moment">[00:00]</span>
+        <input class="chat-in" id="chat-in" placeholder="Comment at current time... (Enter)" maxlength="260" spellcheck="false" autocomplete="off">
+        <button class="btn sm" id="chat-send" title="Pin comment at the current timestamp">Send</button>
+      </div>
+      <div class="chat-foot">
+        <span class="npbtn on" id="chat-filter" title="Filter spam-looking comments (repeats, emoji-only, link-only)"><i></i>Filter</span>
+        <button class="btn sm" id="chat-theme" title="Comments theme">Theme</button>
+        <button class="btn sm" id="chat-hide" title="Hide the Comments window">Hide</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ ARTIST ============ -->
+  <div class="win lib artwin hidden" id="w-art" data-win="art">
+    <div class="title">
+      <span class="ridge"></span><span class="tname" id="art-title">SORANIX ARTIST</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body art-body" id="art-body"></div>
+  </div>
+</div>
+<script src="i18n.js"></script>
+<script src="search-commands.js"></script>
+<script src="ytm.js"></script>
+<script src="navidrome.js"></script>
+<script src="plex.js"></script>
+<script src="radio.js"></script>
+<script src="pandora.js"></script>
+<script src="tunein.js"></script>
+<script src="services.js"></script>
+<script src="remote.js"></script>
+<script src="skin.js"></script>
+<script src="versions.js"></script>
+<script src="app.js"></script>
+<script src="spf.js"></script>
+<script src="local.js"></script>
+<script src="chat.js"></script>
+<script src="import-dl.js"></script>
+<script src="api.js"></script>
+</body>
+</html>

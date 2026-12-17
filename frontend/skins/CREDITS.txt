@@ -1,0 +1,14 @@
+Skins that come with Soranix
+
+Classic, Classic Amber, Classic Cherry, Classic Emerald
+  MIT License:
+  Copyright (c) 2025 Ted Steen
+  Copyright (c) 2026 fdeox
+
+Bento Classified
+  By Victhor (https://victhor.deviantart.com/).
+
+Nucleo NLog
+  By its skin author (named in the skin's files).
+
+All rights to these skins stay with their authors.

@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "login",
+  "description": "Capability for Spotify OAuth login webview",
+  "windows": ["login"],
+  "remote": {
+    "urls": [
+      "https://accounts.spotify.com/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "allow-login-problem",
+    "notification:allow-is-permission-granted"
+  ]
+}
