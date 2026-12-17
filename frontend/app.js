@@ -35,7 +35,8 @@ const S = {
   me: null, player: null, deviceId: null, activated: false,
   track: null, paused: true, stopped: true, pos: 0, dur: 0, ts: 0, shuffle: false, repeat: 0,
   vol: LS.get('vol', 70), remaining: LS.get('remaining', false), visMode: LS.get('visMode', 0),
-  seeking: false, msg: null, msgUntil: 0, marqX: 0, marqT: 0, marqBase: '',
+  seeking: false, buffering: false, seekGen: 0, seekLockUntil: 0, seekTarget: null, _seekBusy: false, _seekQueued: null,
+  msg: null, msgUntil: 0, marqX: 0, marqT: 0, marqBase: '',
   pl: LS.get('pl', []), plSel: new Set(), plAnchor: -1,
   // what's playing: the playlist window ('pl') or a list from the library ('lib', kept apart so
   // playing from the library doesn't fill the playlist window)
@@ -286,10 +287,30 @@ function initPlayer() {
 function playerError(text) { showMsg(text.toUpperCase(), 6000); libStatus(text); }
 function onState(s) {
   if (s && s.track_window?.current_track?.uri !== S.track?.uri) console.log('[track]', s.track_window?.current_track?.name);
-  if (!s) { Object.assign(S, { track: null, paused: true, stopped: true, pos: 0, dur: 0 }); renderStatus(); renderPL(); return; }
+  if (!s) {
+    Object.assign(S, { track: null, paused: true, stopped: true, buffering: false, pos: 0, dur: 0, seekLockUntil: 0, seekTarget: null, _seekQueued: null });
+    renderStatus(); renderPL(); return;
+  }
   const t = s.track_window?.current_track;
   const changed = (S.track?.uri) !== (t?.uri);
-  Object.assign(S, { track: t, paused: s.paused, pos: s.position, dur: s.duration, ts: performance.now(), shuffle: s.shuffle, repeat: s.repeat_mode });
+  const now = performance.now();
+  const keepSeekPos = !changed && (S.seeking || (now < S.seekLockUntil && S.seekTarget != null));
+  let nextPos = s.position;
+  let nextTs = now;
+  if (changed) {
+    S.seekLockUntil = 0; S.seekTarget = null; S._seekQueued = null; S.buffering = false;
+  } else {
+    S.buffering = !!s.buffering;
+    if (keepSeekPos) {
+      if (!S.seeking && !s.buffering && Math.abs((s.position || 0) - S.seekTarget) <= 1500) {
+        S.seekLockUntil = 0; S.seekTarget = null;
+      } else {
+        nextPos = S.pos;
+        nextTs = S.ts;
+      }
+    }
+  }
+  Object.assign(S, { track: t, paused: s.paused, pos: nextPos, dur: s.duration, ts: nextTs, shuffle: s.shuffle, repeat: s.repeat_mode });
   if (!s.paused) S.stopped = false;
   if (changed && S.track && S.sleepEnd) { S.sleepEnd = false; YT.endOfOurs = 0; S.player?.pause(); showMsg('SLEEP TIMER: GOOD NIGHT', 4000); }
   if (changed) { S.marqX = 0; renderPL(); markLibCurrent(); lyricsForCurrent(); eqSongChanged(t); queuePlayed(t); upNextSoon(); setTimeout(() => reportPlayer(), 1500); notePlayContext(s, t); }
@@ -297,7 +318,16 @@ function onState(s) {
   osMedia(changed);
   renderStatus();
 }
-setInterval(() => { S.player?.getCurrentState().then(s => s && onState(s)).catch(() => {}); }, 1000);
+let statePollBusy = false;
+setInterval(() => {
+  if (statePollBusy || !S.player) return;
+  statePollBusy = true;
+  const gen = S.seekGen;
+  Promise.resolve(S.player.getCurrentState())
+    .then(s => { if (s && gen === S.seekGen) onState(s); })
+    .catch(() => {})
+    .finally(() => { statePollBusy = false; });
+}, 1000);
 // Spotify Premium: poll real MSE bitrate & sample rate measured in eq-frame.js
 setInterval(async () => {
   if (YT.on || (typeof spfOn === 'function' && spfOn()) || !S.track || S.paused || S.stopped || !window.desktop?.audioStats) return;
@@ -309,7 +339,39 @@ setInterval(async () => {
   if (dirty) renderStatus();
 }, 2000);
 // (no length, a live radio station: the time runs on from when it started, as Winamp's does)
-const curPos = () => (S.paused ? S.pos : S.dur > 0 ? Math.min(S.dur, S.pos + performance.now() - S.ts) : S.pos + performance.now() - S.ts);
+const curPos = () => (S.paused || S.buffering ? S.pos : S.dur > 0 ? Math.min(S.dur, S.pos + performance.now() - S.ts) : S.pos + performance.now() - S.ts);
+async function seekTo(ms) {
+  if (!S.track || !S.player) return;
+  let target = Math.max(0, Math.round(Number(ms) || 0));
+  if (S.dur > 0) target = Math.min(S.dur, target);
+  S.seekGen++;
+  S.seekTarget = target;
+  S.seekLockUntil = performance.now() + 1800;
+  S.pos = target;
+  S.ts = performance.now();
+  if (S._seekBusy) {
+    S._seekQueued = target;
+    return;
+  }
+  S._seekBusy = true;
+  try {
+    let next = target;
+    while (next !== null) {
+      S._seekQueued = null;
+      await Promise.resolve(S.player?.seek(next)).catch(() => {});
+      if (S._seekQueued !== null) {
+        next = S._seekQueued;
+        // Brief yield so rapid successive seeks coalesce before dispatching again.
+        await new Promise(r => setTimeout(r, 40));
+        if (S._seekQueued !== null) next = S._seekQueued;
+      } else {
+        next = null;
+      }
+    }
+  } finally {
+    S._seekBusy = false;
+  }
+}
 
 function ready() {
   if (YT.on) { if (!YT.ready) showMsg(YT.blocked ? 'SOUNDCLOUD IS BLOCKING THIS CONNECTION FOR NOW - TRY AGAIN LATER' : W().up + ' IS STILL STARTING - ONE MOMENT', 2500); return YT.ready; }
@@ -466,7 +528,7 @@ function setupMain() {
   }, f => {
     if (!S.seeking) return;
     S.seeking = false;
-    if (S.track && S.player) { const ms = f * S.dur; S.player.seek(ms); S.pos = ms; S.ts = performance.now(); }
+    if (S.track && S.player) seekTo(f * S.dur);
   });
   // the scrolling title: the playing song's details (right-click: the song menu)
   $('#marquee').onclick = () => showSongInfo();
@@ -2609,7 +2671,7 @@ function setupKeys() {
     const map = { z: T.prev, x: T.play, c: T.pause, v: T.stop, b: T.next, s: T.shuffle, r: T.repeat, l: T.eject };
     if (map[k]) { map[k](); e.preventDefault(); return; }
     if (k === 'arrowleft' || k === 'arrowright') {
-      if (S.track && S.player && S.dur > 0) { const ms = Math.max(0, Math.min(S.dur, curPos() + (k === 'arrowleft' ? -5000 : 5000))); S.player.seek(ms); S.pos = ms; S.ts = performance.now(); showMsg('SEEK: ' + fmt(ms)); }
+      if (S.track && S.player && S.dur > 0) { const ms = Math.max(0, Math.min(S.dur, curPos() + (k === 'arrowleft' ? -5000 : 5000))); seekTo(ms); showMsg('SEEK: ' + fmt(ms)); }
       e.preventDefault();
     }
     if (k === 'arrowup' || k === 'arrowdown') {
@@ -2875,7 +2937,7 @@ function setupLyrics() {
     if (LYR.sync) return lyrTap(i);
     if (!S.player) return;
     const ms = i < 0 ? 0 : Math.max(0, LYR.lines[i].t - LYR_BASE - LYR.offset);
-    S.player.seek(ms); S.pos = ms; S.ts = performance.now(); showMsg('SEEK: ' + fmt(ms));
+    seekTo(ms); showMsg('SEEK: ' + fmt(ms));
   });
   // scrolling by hand pauses auto-follow for a few seconds
   let t = 0;
@@ -6453,7 +6515,7 @@ function setupMini() {
   hDrag($('#mseek'), f => { if (S.track) { S.seeking = true; S.seekFrac = f; showMsg('SEEK TO: ' + fmt(f * S.dur) + '/' + fmt(S.dur)); } }, f => {
     if (!S.seeking) return;
     S.seeking = false;
-    if (S.track && S.player) { const ms = f * S.dur; S.player.seek(ms); S.pos = ms; S.ts = performance.now(); }
+    if (S.track && S.player) seekTo(f * S.dur);
   });
   if (LS.get('mini', {}).on) toggleMini(true, false);
 }
@@ -7321,7 +7383,7 @@ function setupOsMedia() {
     stop: () => T.stop(),
     previoustrack: () => T.prev(),
     nexttrack: () => T.next(),
-    seekto: d => { if (S.track && d.seekTime != null) S.player.seek(Math.round(d.seekTime * 1000)); },
+    seekto: d => { if (S.track && d.seekTime != null) seekTo(Math.round(d.seekTime * 1000)); },
   };
   for (const [a, fn] of Object.entries(h)) { try { ms.setActionHandler(a, d => { S.activeAt = Date.now(); OSM.posAt = 0; fn(d); }); } catch {} }
 }
@@ -7560,7 +7622,7 @@ function resumeCuePlay() {
     if (!S.track || !sameTrack(S.track, c) || S.paused || !S.dur) return;
     clearInterval(wait); S.cue = null;
     const ms = Math.min(c.pos, Math.max(0, S.dur - 3000));
-    if (ms > 1000) { S.player.seek(ms); S.pos = ms; S.ts = performance.now(); showMsg('PICKED UP AT ' + fmt(ms), 2000); }
+    if (ms > 1000) { seekTo(ms); showMsg('PICKED UP AT ' + fmt(ms), 2000); }
   }, 250);
   return true;
 }

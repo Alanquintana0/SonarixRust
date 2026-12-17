@@ -21,6 +21,7 @@ const LF_AUDIO = {
   id: '',
   meta: null,
   ended: false,
+  buffering: false,
   queuedId: '',
   advancing: 0,
 };
@@ -44,8 +45,19 @@ function lfAudio() {
       }
     }
   });
+  a.addEventListener('seeking', () => { LF_AUDIO.buffering = true; S.buffering = true; });
+  a.addEventListener('waiting', () => { LF_AUDIO.buffering = true; S.buffering = true; });
+  a.addEventListener('stalled', () => { LF_AUDIO.buffering = true; S.buffering = true; });
+  a.addEventListener('seeked', () => {
+    LF_AUDIO.buffering = false; S.buffering = false;
+    if (!S.seeking && S.track && S.track.id === LF_AUDIO.id) {
+      S.pos = Math.round(a.currentTime * 1000); S.ts = performance.now();
+    }
+  });
+  a.addEventListener('canplay', () => { LF_AUDIO.buffering = false; S.buffering = false; });
+  a.addEventListener('playing', () => { LF_AUDIO.buffering = false; S.buffering = false; LF_AUDIO.ended = false; });
   a.addEventListener('ended', () => {
-    LF_AUDIO.ended = true;
+    LF_AUDIO.buffering = false; S.buffering = false; LF_AUDIO.ended = true;
     if (Date.now() - LF_AUDIO.advancing > 1500) {
       LF_AUDIO.advancing = Date.now();
       lfPlayer.nextTrack();
@@ -170,9 +182,12 @@ const lfPlayer = {
   pause() { if (LF_AUDIO.a) { LF_AUDIO.a.pause(); S.paused = true; S.pos = Math.round(LF_AUDIO.a.currentTime * 1000); renderStatus(); } },
   resume() { const a = lfAudio(); if (LF_AUDIO.ended) { LF_AUDIO.ended = false; a.currentTime = 0; } S.paused = false; S.ts = performance.now(); renderStatus(); return a.play().catch(() => {}); },
   seek(ms) {
-    const a = lfAudio(), t = Math.max(0, Number(ms) || 0);
-    a.currentTime = t / 1000; LF_AUDIO.ended = false;
-    S.pos = t; S.ts = performance.now();
+    const a = lfAudio();
+    let t = Math.max(0, Number(ms) || 0) / 1000;
+    if (isFinite(a.duration) && a.duration > 0.05) t = Math.min(t, a.duration - 0.05);
+    LF_AUDIO.buffering = true; S.buffering = true; LF_AUDIO.ended = false;
+    a.currentTime = t;
+    S.pos = Math.round(t * 1000); S.ts = performance.now();
   },
   setVolume(f) { lfAudio().volume = Math.max(0, Math.min(1, Number(f))); },
   getVolume: () => Promise.resolve(S.vol / 100),
@@ -199,7 +214,8 @@ const lfPlayer = {
     const dur = isFinite(a.duration) && a.duration > 0 ? Math.round(a.duration * 1000) : S.dur;
     const pos = Math.round(a.currentTime * 1000);
     return {
-      paused: a.paused, position: pos, duration: dur,
+      paused: a.paused, buffering: LF_AUDIO.buffering || a.seeking || (!a.paused && a.readyState < 3),
+      position: pos, duration: dur,
       shuffle: S.shuffle, repeat_mode: S.repeat,
       track_window: { current_track: S.track },
     };

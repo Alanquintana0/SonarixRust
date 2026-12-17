@@ -730,7 +730,7 @@ function setupChat() {
     const j = e.target.closest('.chat-jump');
     if (j && S.track && S.player) {
       const ms = +j.dataset.ms;
-      if (Number.isFinite(ms)) S.player.seek(ms);
+      if (Number.isFinite(ms)) (typeof seekTo === 'function' ? seekTo(ms) : S.player.seek(ms));
       return;
     }
     const db = e.target.closest('.ytc-del-btn');

@@ -52,7 +52,7 @@ function ytVolHue(v) {
    main.js asks SoundCloud's web API for the song's stream (a plain file, or HLS, which hls.js plays);
    no SoundCloud page runs for this. It answers the same calls as the YouTube Music window does
    (state, play, pause, seek...), so the rest of Soranix treats both alike. */
-const SCP = { a: null, hls: null, id: '', meta: null, ended: false, err: '', cued: null };
+const SCP = { a: null, hls: null, id: '', meta: null, ended: false, err: '', cued: null, buffering: false, stallTimer: 0, lastNudgeAt: 0, hlsRecoveries: 0 };
 function scAudio() {
   if (SCP.a) return SCP.a;
   const a = SCP.a = new Audio();
@@ -60,10 +60,34 @@ function scAudio() {
   // asked as a cross-site read (SoundCloud's servers allow it), so the equalizer can work on the
   // sound: without it the browser hands Web Audio only silence for another site's media
   a.crossOrigin = 'anonymous';
-  a.addEventListener('ended', () => { if (!rbAgain()) SCP.ended = true; });
-  a.addEventListener('playing', () => { SCP.ended = false; });
+  const clearStallTimer = () => { if (SCP.stallTimer) { clearTimeout(SCP.stallTimer); SCP.stallTimer = 0; } };
+  const onStall = () => {
+    SCP.buffering = true;
+    if (a.paused || SCP.ended || SCP.stallTimer) return;
+    const delay = SCP.hls ? 2500 : 3500;
+    SCP.stallTimer = setTimeout(() => {
+      SCP.stallTimer = 0;
+      if (a.paused || SCP.ended || (!SCP.buffering && a.readyState >= 3)) return;
+      if (SCP.hls && Date.now() - SCP.lastNudgeAt > 3000) {
+        SCP.lastNudgeAt = Date.now();
+        SCP.hls.startLoad();
+      } else if (!SCP.hls && !a.seeking && a.readyState < 3 && Date.now() - SCP.lastNudgeAt > 4000) {
+        SCP.lastNudgeAt = Date.now();
+        a.currentTime = a.currentTime;
+        a.play().catch(() => {});
+      }
+    }, delay);
+  };
+  a.addEventListener('seeking', () => { SCP.buffering = true; });
+  a.addEventListener('waiting', onStall);
+  a.addEventListener('stalled', onStall);
+  a.addEventListener('seeked', () => { SCP.buffering = false; clearStallTimer(); });
+  a.addEventListener('canplay', () => { SCP.buffering = false; clearStallTimer(); });
+  a.addEventListener('ended', () => { SCP.buffering = false; clearStallTimer(); if (!rbAgain()) SCP.ended = true; });
+  a.addEventListener('playing', () => { SCP.buffering = false; clearStallTimer(); SCP.ended = false; });
   // a stream that fails counts as finished, so the next song plays
   a.addEventListener('error', () => {
+    SCP.buffering = false; clearStallTimer();
     if (rbAgain()) return;
     // a server that refuses the cross-site read: played again the plain way (it plays, without the equalizer)
     if (a.crossOrigin && !SCP.hls && a.src) { const at = a.currentTime, src = a.src; a.crossOrigin = null; a.src = src; a.currentTime = at; a.play().catch(() => {}); return; }
@@ -82,7 +106,7 @@ const SC_LOCAL = {
     const a = SCP.a; if (!a || !SCP.id) return { id: '', ps: -1 };
     const m = SCP.meta || {};
     return {
-      id: SCP.id, ps: SCP.ended ? 0 : a.paused ? 2 : 1, ad: false,
+      id: SCP.id, ps: SCP.ended ? 0 : a.paused ? 2 : (SCP.buffering || a.seeking || a.readyState < 3) ? 3 : 1, ad: false,
       pos: Math.round(a.currentTime * 1000), dur: isFinite(a.duration) && a.duration > 0 ? Math.round(a.duration * 1000) : m.dur || 0,
       kbps: SCP.kbps || 0, khz: SCP.khz || 0,
       title: m.title || '', artist: (m.artists || [])[0] || '', album: m.album || '',
@@ -91,7 +115,14 @@ const SC_LOCAL = {
   },
   play() { if (SCP.ended) { SCP.ended = false; SCP.a.currentTime = 0; } return SCP.a?.play().catch(() => {}); },
   pause() { SCP.a?.pause(); },
-  seek(ms) { if (SCP.a) { SCP.a.currentTime = Math.max(0, Number(ms) || 0) / 1000; SCP.ended = false; } },
+  seek(ms) {
+    const a = SCP.a; if (!a) return;
+    let t = Math.max(0, Number(ms) || 0) / 1000;
+    if (isFinite(a.duration) && a.duration > 0.05) t = Math.min(t, a.duration - 0.05);
+    SCP.buffering = true;
+    SCP.ended = false;
+    a.currentTime = t;
+  },
   vol(v) { scAudio().volume = Math.max(0, Math.min(1, Number(v) / 100)); },
   next() {}, prev() {},   // (Soranix picks the songs itself)
   // play a song: its stream from SoundCloud (got ready in advance when it's the next one)
@@ -100,7 +131,8 @@ const SC_LOCAL = {
     const s = SCP.cued?.id === String(id) && Date.now() - SCP.cued.at < 60000 ? SCP.cued.s : await scApi('stream', String(id));
     SCP.cued = null;
     SCP.hls?.destroy(); SCP.hls = null;
-    SCP.id = String(id); SCP.meta = s.track; SCP.ended = false; SCP.err = '';
+    SCP.id = String(id); SCP.meta = s.track; SCP.ended = false; SCP.err = ''; SCP.buffering = false; SCP.hlsRecoveries = 0;
+    if (SCP.stallTimer) { clearTimeout(SCP.stallTimer); SCP.stallTimer = 0; }
     const mime = String(s.mime || '');
     SCP.kbps = /mp4a/i.test(mime) ? 160 : /opus/i.test(mime) ? 64 : 128;
     SCP.khz = /opus/i.test(mime) ? 48 : 44;
@@ -108,7 +140,13 @@ const SC_LOCAL = {
     if (s.hls && !a.canPlayType('application/vnd.apple.mpegurl')) {
       await loadHlsJs();
       if (!window.Hls?.isSupported()) throw new Error('this computer cannot play SoundCloud streams');
-      const h = SCP.hls = new window.Hls({ startPosition: (Number(startMs) || 0) / 1000 });
+      const h = SCP.hls = new window.Hls({
+        startPosition: (Number(startMs) || 0) / 1000,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        maxBufferHole: 0.5,
+        nudgeMaxRetry: 5,
+      });
       h.on(window.Hls.Events.MANIFEST_PARSED, () => {
         const b = h.levels?.[h.currentLevel >= 0 ? h.currentLevel : 0]?.bitrate;
         if (b > 0) SCP.kbps = Math.round(b / 1000);
@@ -120,7 +158,15 @@ const SC_LOCAL = {
           if (k >= 24 && k <= 1500) SCP.kbps = k;
         }
       });
-      h.on(window.Hls.Events.ERROR, (_e, d) => { if (d.fatal) { SCP.err = d.details || 'stream failed'; SCP.ended = true; } });
+      h.on(window.Hls.Events.ERROR, (_e, d) => {
+        if (!d.fatal) return;
+        if (SCP.hlsRecoveries < 2) {
+          SCP.hlsRecoveries++;
+          if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return; }
+          if (d.type === window.Hls.ErrorTypes.NETWORK_ERROR) { h.startLoad(); return; }
+        }
+        SCP.err = d.details || 'stream failed'; SCP.ended = true;
+      });
       h.loadSource(s.url); h.attachMedia(a);
     } else {
       a.src = s.url;
@@ -554,7 +600,7 @@ const ytPlayer = {
     if (st.kbps) S.kbps = st.kbps;
     if (st.khz) S.khz = st.khz;
     YT.last = {
-      paused: !(st.ps === 1 || st.ps === 3), position: st.pos, duration: st.dur || item?.dur || 0,
+      paused: !(st.ps === 1 || st.ps === 3), buffering: st.ps === 3, position: st.pos, duration: st.dur || item?.dur || 0,
       shuffle: S.shuffle, repeat_mode: S.repeat, context: null,
       track_window: { current_track: {
         // a song from Soranix's own list: its title, artists, album and cover are known exactly

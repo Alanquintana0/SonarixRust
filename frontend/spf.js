@@ -670,24 +670,41 @@ function spfStartPlayer() {
   S.deviceId = 'spotify-free';
   S.activated = true;
   clearInterval(SPF.poll);
+  let pollBusy = false;
   SPF.poll = setInterval(async () => {
-    if (!spfOn() || !SPF.track || S.stopped) return;
-    const st = await window.desktop.ytm('state').catch(() => null);
-    if (!st || !SPF.track) return;
-    const dur = Math.round(st.dur || 0);
-    const pos = Math.round(st.pos || 0);
-    if (dur > 0) { S.dur = dur; SPF.track.duration_ms = dur; }
-    S.pos = pos; S.ts = performance.now();
-    let dirty = false;
-    if (st.kbps && st.kbps !== S.kbps) { S.kbps = st.kbps; dirty = true; }
-    if (st.khz && st.khz !== S.khz) { S.khz = st.khz; dirty = true; }
-    const paused = st.ps !== 1;
-    if (paused !== S.paused && st.ps !== 3) { S.paused = paused; dirty = true; }
-    if (dirty) renderStatus();
-    // Song finished (ps === 0 or within 0.6 s of end)
-    if ((st.ps === 0 || (dur > 5000 && pos >= dur - 600 && !paused)) && Date.now() - SPF.advancing > 2500) {
-      SPF.advancing = Date.now();
-      spfPlayer.nextTrack();
+    if (pollBusy || !spfOn() || !SPF.track || S.stopped) return;
+    pollBusy = true;
+    const gen = S.seekGen;
+    try {
+      const st = await window.desktop.ytm('state').catch(() => null);
+      if (!st || !SPF.track || gen !== S.seekGen) return;
+      const dur = Math.round(st.dur || 0);
+      const pos = Math.round(st.pos || 0);
+      if (dur > 0) { S.dur = dur; SPF.track.duration_ms = dur; }
+      S.buffering = st.ps === 3;
+      const now = performance.now();
+      const keepSeekPos = S.seeking || (now < S.seekLockUntil && S.seekTarget != null);
+      if (keepSeekPos) {
+        if (!S.seeking && !S.buffering && Math.abs(pos - S.seekTarget) <= 1500) {
+          S.seekLockUntil = 0; S.seekTarget = null;
+          S.pos = pos; S.ts = now;
+        }
+      } else {
+        S.pos = pos; S.ts = now;
+      }
+      let dirty = false;
+      if (st.kbps && st.kbps !== S.kbps) { S.kbps = st.kbps; dirty = true; }
+      if (st.khz && st.khz !== S.khz) { S.khz = st.khz; dirty = true; }
+      const paused = st.ps !== 1;
+      if (paused !== S.paused && st.ps !== 3) { S.paused = paused; dirty = true; }
+      if (dirty) renderStatus();
+      // Song finished (ps === 0 or within 0.6 s of end)
+      if ((st.ps === 0 || (dur > 5000 && pos >= dur - 600 && !paused)) && Date.now() - SPF.advancing > 2500) {
+        SPF.advancing = Date.now();
+        spfPlayer.nextTrack();
+      }
+    } finally {
+      pollBusy = false;
     }
   }, 500);
   audioListen('ytm');

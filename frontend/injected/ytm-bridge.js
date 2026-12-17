@@ -157,8 +157,10 @@ if (!window.__sx) window.__sx = (() => {
         } catch {}
       }
       const kbps = curId ? lastKbps : 0, khz = curId ? lastKhz : 0;
+      const rawPs = p.getPlayerState();
+      const ps = rawPs === 1 && v && (v.seeking || v.readyState < 3) ? 3 : rawPs;
       return {
-        id: d.video_id || '', ps: p.getPlayerState(), ad: p.classList.contains('ad-showing'),
+        id: d.video_id || '', ps, ad: p.classList.contains('ad-showing'),
         pos: v ? Math.round(v.currentTime * 1000) : 0, dur: v && isFinite(v.duration) ? Math.round(v.duration * 1000) : 0,
         kbps, khz,
         // the video's own details are always current; the media info (album, cover) only when
@@ -212,7 +214,12 @@ if (!window.__sx) window.__sx = (() => {
       return list.find(s => s.title.toLowerCase().includes(t)) || list[0] || null;
     },
     play() { P()?.playVideo(); }, pause() { P()?.pauseVideo(); },
-    seek(ms) { P()?.seekTo(ms / 1000, true); },
+    seek(ms) {
+      const v = V();
+      let sec = Math.max(0, Number(ms) || 0) / 1000;
+      if (v && isFinite(v.duration) && v.duration > 0.1) sec = Math.min(sec, v.duration - 0.1);
+      P()?.seekTo(sec, true);
+    },
     // volume 0 is muted: YouTube's player turns "0 then unmute" back into 5, which can be heard
     vol(v) {
       v = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
