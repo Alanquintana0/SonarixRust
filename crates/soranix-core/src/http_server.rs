@@ -1,18 +1,20 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, SeekFrom};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures_util::TryStreamExt;
 use regex::Regex;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
@@ -22,6 +24,9 @@ use uuid::Uuid;
 use crate::error::{CoreError, CoreResult};
 use crate::local_music::{parse_byte_range, LocalMusicManager};
 use crate::local_tags::{mime_by_ext, read_tags};
+use crate::stream_cache::{
+    CachedStream, StreamBufferCache, MAX_CACHE_BYTES_PER_STREAM, STREAM_CHUNK_SIZE,
+};
 
 pub const MAIN_PORT: u16 = 8888;
 pub const MAIN_ORIGIN: &str = "http://127.0.0.1:8888";
@@ -58,11 +63,16 @@ const MAX_PROXY_URLS: usize = 512;
 pub struct StreamProxyRegistry {
     by_token: Mutex<HashMap<String, String>>,
     order: Mutex<VecDeque<String>>,
+    cache: StreamBufferCache,
 }
 
 impl StreamProxyRegistry {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn cache(&self) -> &StreamBufferCache {
+        &self.cache
     }
 
     pub fn register_url(&self, upstream_url: &str) -> Option<String> {
@@ -297,6 +307,7 @@ async fn handle_local_art(
 async fn handle_local_file(
     State(state): State<HttpServerState>,
     AxumPath(id): AxumPath<String>,
+    method: Method,
     req_headers: HeaderMap,
 ) -> Response {
     if !id.chars().all(|c| c.is_ascii_digit()) {
@@ -306,10 +317,17 @@ async fn handle_local_file(
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };
     let path = PathBuf::from(&fp);
-    let Ok(meta) = fs::metadata(&path) else {
+    let Ok(meta) = tokio::fs::metadata(&path).await else {
         return (StatusCode::NOT_FOUND, "File moved or deleted").into_response();
     };
     let total = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag = format!("\"lf-{id}-{total}-{mtime_secs}\"");
     let ext = path
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
@@ -328,18 +346,16 @@ async fn handle_local_file(
             return (StatusCode::RANGE_NOT_SATISFIABLE, h).into_response();
         };
         let len = end - start + 1;
-        let Ok(mut std_file) = fs::File::open(&path) else {
-            return (StatusCode::NOT_FOUND, "File moved or deleted").into_response();
-        };
-        if std_file.seek(SeekFrom::Start(start)).is_err() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Seek error").into_response();
-        }
-        let limited = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(std_file), len);
-        let stream = ReaderStream::new(limited);
         let mut h = HeaderMap::new();
         h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        );
+        if let Ok(hv) = HeaderValue::from_str(&etag) {
+            h.insert(header::ETAG, hv);
+        }
         h.insert(
             header::CONTENT_LENGTH,
             HeaderValue::from_str(&len.to_string()).unwrap(),
@@ -348,22 +364,109 @@ async fn handle_local_file(
             header::CONTENT_RANGE,
             HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).unwrap(),
         );
+        if method == Method::HEAD {
+            return (StatusCode::PARTIAL_CONTENT, h, Body::empty()).into_response();
+        }
+        let Ok(mut file) = tokio::fs::File::open(&path).await else {
+            return (StatusCode::NOT_FOUND, "File moved or deleted").into_response();
+        };
+        if file.seek(SeekFrom::Start(start)).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Seek error").into_response();
+        }
+        let limited = file.take(len);
+        let stream = ReaderStream::with_capacity(limited, STREAM_CHUNK_SIZE);
         return (StatusCode::PARTIAL_CONTENT, h, Body::from_stream(stream)).into_response();
     }
 
-    let Ok(file) = tokio::fs::File::open(&path).await else {
-        return (StatusCode::NOT_FOUND, "File moved or deleted").into_response();
-    };
-    let stream = ReaderStream::new(file);
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&etag) {
+        h.insert(header::ETAG, hv);
+    }
     h.insert(
         header::CONTENT_LENGTH,
         HeaderValue::from_str(&total.to_string()).unwrap(),
     );
+    if method == Method::HEAD {
+        return (StatusCode::OK, h, Body::empty()).into_response();
+    }
+    let Ok(file) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "File moved or deleted").into_response();
+    };
+    let stream = ReaderStream::with_capacity(file, STREAM_CHUNK_SIZE);
     (StatusCode::OK, h, Body::from_stream(stream)).into_response()
+}
+
+fn add_proxy_cors_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+}
+
+fn serve_cached_stream(
+    cached: &Arc<CachedStream>,
+    method: &Method,
+    range_header: Option<&str>,
+) -> Response {
+    let mut headers = HeaderMap::new();
+    add_proxy_cors_headers(&mut headers);
+    if let Ok(hv) = HeaderValue::from_str(&cached.content_type) {
+        headers.insert(header::CONTENT_TYPE, hv);
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&cached.etag) {
+        headers.insert(header::ETAG, hv);
+    }
+
+    let total = cached.total_len;
+    if let Some(range_val) = range_header {
+        let Some((start, end)) = parse_byte_range(range_val, total) else {
+            let mut h = HeaderMap::new();
+            add_proxy_cors_headers(&mut h);
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                h.insert(header::CONTENT_RANGE, hv);
+            }
+            return (StatusCode::RANGE_NOT_SATISFIABLE, h).into_response();
+        };
+        let len = end - start + 1;
+        headers.insert(
+            header::CONTENT_LENGTH,
+            HeaderValue::from_str(&len.to_string()).unwrap(),
+        );
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).unwrap(),
+        );
+        if *method == Method::HEAD {
+            return (StatusCode::PARTIAL_CONTENT, headers, Body::empty()).into_response();
+        }
+        let stream = Arc::clone(cached).byte_stream(start, end);
+        return (StatusCode::PARTIAL_CONTENT, headers, Body::from_stream(stream)).into_response();
+    }
+
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&total.to_string()).unwrap(),
+    );
+    if *method == Method::HEAD || total == 0 {
+        return (StatusCode::OK, headers, Body::empty()).into_response();
+    }
+    let stream = Arc::clone(cached).byte_stream(0, total - 1);
+    (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
 }
 
 async fn handle_proxy_stream(
@@ -379,42 +482,122 @@ async fn handle_proxy_stream(
         return (StatusCode::NOT_FOUND, "Unknown stream token").into_response();
     };
 
+    let range_header = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let cached_opt = state.proxy_registry.cache().get(&token);
+
+    if let Some(ref cached) = cached_opt {
+        if method == Method::HEAD {
+            return serve_cached_stream(cached, &method, range_header);
+        }
+        match range_header {
+            None => return serve_cached_stream(cached, &method, None),
+            Some(r) => {
+                let Some((start, _end)) = parse_byte_range(r, cached.total_len) else {
+                    return serve_cached_stream(cached, &method, Some(r));
+                };
+                if cached.should_serve_range(start) {
+                    return serve_cached_stream(cached, &method, Some(r));
+                }
+            }
+        }
+    }
+
+    if method == Method::HEAD {
+        let mut builder = state
+            .client
+            .head(&upstream)
+            .header(header::USER_AGENT, "Soranix/1.0");
+        if let Some(range) = range_header {
+            builder = builder.header(header::RANGE, range);
+        }
+        let Ok(resp) = builder.send().await else {
+            return (StatusCode::BAD_GATEWAY, "Upstream stream unreachable").into_response();
+        };
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+        let mut headers = HeaderMap::new();
+        add_proxy_cors_headers(&mut headers);
+        for key in [
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+            header::ETAG,
+        ] {
+            if let Some(val) = resp.headers().get(&key) {
+                headers.insert(key, val.clone());
+            }
+        }
+        return (status, headers, Body::empty()).into_response();
+    }
+
+    let can_populate_cache = cached_opt.is_none()
+        && match range_header {
+            None => true,
+            Some(r) => r.trim().starts_with("bytes=0-"),
+        };
+
     let mut builder = state
         .client
         .get(&upstream)
         .header(header::USER_AGENT, "Soranix/1.0");
-    if let Some(range) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        builder = builder.header(header::RANGE, range);
+    if !can_populate_cache {
+        if let Some(range) = range_header {
+            builder = builder.header(header::RANGE, range);
+        }
     }
 
     let Ok(resp) = builder.send().await else {
         return (StatusCode::BAD_GATEWAY, "Upstream stream unreachable").into_response();
     };
 
+    if can_populate_cache && resp.status().is_success() {
+        let content_len = resp
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        let is_icy = resp.headers().contains_key("icy-metaint");
+        if let Some(total_len) = content_len {
+            if total_len > 0 && total_len <= MAX_CACHE_BYTES_PER_STREAM && !is_icy {
+                let content_type = resp
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("application/octet-stream")
+                    .to_string();
+                let accept_ranges = resp
+                    .headers()
+                    .get(header::ACCEPT_RANGES)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+                let cached = state.proxy_registry.cache().insert_from_response(
+                    &token,
+                    content_type,
+                    total_len,
+                    accept_ranges,
+                    resp,
+                );
+                return serve_cached_stream(&cached, &method, range_header);
+            }
+        }
+    }
+
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        header::HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("cross-origin"),
-    );
+    add_proxy_cors_headers(&mut headers);
     for key in [
         header::CONTENT_TYPE,
         header::CONTENT_LENGTH,
         header::CONTENT_RANGE,
         header::ACCEPT_RANGES,
+        header::ETAG,
     ] {
         if let Some(val) = resp.headers().get(&key) {
             headers.insert(key, val.clone());
         }
     }
 
-    let stream = resp
-        .bytes_stream()
-        .map_err(std::io::Error::other);
+    let stream = resp.bytes_stream().map_err(std::io::Error::other);
     (status, headers, Body::from_stream(stream)).into_response()
 }
 

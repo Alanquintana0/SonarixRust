@@ -20,6 +20,7 @@ pub mod skins_presets;
 pub mod soundcloud;
 pub mod spotify_embed;
 pub mod storage;
+pub mod stream_cache;
 pub mod tunein;
 pub mod updater;
 pub mod yt_comments;
