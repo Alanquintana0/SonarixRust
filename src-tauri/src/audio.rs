@@ -103,13 +103,14 @@ pub fn start_audio_workers(app: AppHandle, audio: Arc<AudioControlState>) {
     }
 
     let app_loop = app.clone();
+    let audio_loop = Arc::clone(&audio);
     std::thread::spawn(move || loop {
-        let (_l, _r, changed) = audio.step_duck_gain();
+        let (_l, _r, changed) = audio_loop.step_duck_gain();
         if changed {
-            let (l, r) = audio.current_mix();
+            let (l, r) = audio_loop.current_mix();
             push_eq_mix(&app_loop, l, r, 0.08);
         }
-        let duck_on = audio.duck.load(Ordering::Relaxed) > 0;
+        let duck_on = audio_loop.duck.load(Ordering::Relaxed) > 0;
         std::thread::sleep(Duration::from_millis(if duck_on { 50 } else { 500 }));
     });
 
@@ -187,10 +188,10 @@ fn probe_parec_voice(sink_input_id: &str) -> bool {
 
 #[cfg(windows)]
 fn start_windows_wasapi_worker(_app: AppHandle, audio: Arc<AudioControlState>) {
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
-        eMultimedia, eRender, IAudioMeterInformation, IAudioSessionControl2,
-        IAudioSessionEnumerator, IAudioSessionManager2, IChannelAudioVolume, IMMDeviceEnumerator,
-        MMDeviceEnumerator,
+        eMultimedia, eRender, IAudioSessionControl2, IAudioSessionEnumerator,
+        IAudioSessionManager2, IChannelAudioVolume, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
