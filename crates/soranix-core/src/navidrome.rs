@@ -33,6 +33,10 @@ pub struct NavidromeLogin {
     pub server: String,
     #[serde(default)]
     pub server_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    certificate: String,
+    #[serde(skip)]
+    trusted_client: Option<Arc<reqwest::Client>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +46,38 @@ pub struct FileDownloadInfo {
     pub size: u64,
 }
 
+impl NavidromeLogin {
+    fn prepare_client(&mut self) -> CoreResult<()> {
+        if self.certificate.is_empty() {
+            return Ok(());
+        }
+        if !self.base.starts_with("https://") {
+            return Err(CoreError::validation("A trusted certificate requires an HTTPS address."));
+        }
+        let pem = self.certificate.trim();
+        let invalid = || CoreError::validation("Choose one valid PEM certificate without a private key.");
+        let body = pem.strip_prefix("-----BEGIN CERTIFICATE-----")
+            .and_then(|s| s.strip_suffix("-----END CERTIFICATE-----"))
+            .ok_or_else(invalid)?;
+        if pem.len() > 65536 || body.contains('-') {
+            return Err(invalid());
+        }
+        let mut certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+            .map_err(|_| invalid())?;
+        let cert = certs.pop().ok_or_else(invalid)?;
+        // Only this login uses the extra root. Never follow a redirect to another origin.
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .add_root_certificate(cert)
+            .redirect(reqwest::redirect::Policy::none())
+            .build().map_err(|_| invalid())?;
+        self.trusted_client = Some(Arc::new(client));
+        Ok(())
+    }
+}
+
 pub struct NavidromeClient {
+    proxy: Arc<crate::http_server::StreamProxyRegistry>,
     file_path: PathBuf,
     locker: Arc<dyn SecretLocker>,
     client: reqwest::Client,
@@ -50,21 +85,27 @@ pub struct NavidromeClient {
 }
 
 impl NavidromeClient {
-    pub fn new(user_data: PathBuf, locker: Arc<dyn SecretLocker>, client: reqwest::Client) -> Arc<Self> {
-        let file_path = user_data.join("navidrome.json");
-        let loaded = load_locked_json::<NavidromeLogin>(&file_path, &locker);
+    pub fn new(
+        user_data: PathBuf,
+        locker: Arc<dyn SecretLocker>,
+        client: reqwest::Client,
+        proxy: Arc<crate::http_server::StreamProxyRegistry>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            file_path,
+            proxy,
+            file_path: user_data.join("navidrome.json"),
             locker,
             client,
-            login: Mutex::new(loaded),
+            login: Mutex::new(None),
         })
     }
 
     fn load(&self) -> Option<NavidromeLogin> {
         let mut g = self.login.lock().unwrap();
         if g.is_none() {
-            *g = load_locked_json::<NavidromeLogin>(&self.file_path, &self.locker);
+            let mut login = load_locked_json::<NavidromeLogin>(&self.file_path, &self.locker)?;
+            login.prepare_client().ok()?;
+            *g = Some(login);
         }
         g.clone()
     }
@@ -104,7 +145,13 @@ impl NavidromeClient {
         true
     }
 
-    pub async fn set_login(&self, url: &str, user: &str, pass: &str) -> CoreResult<Account> {
+    pub async fn set_login(
+        &self,
+        url: &str,
+        user: &str,
+        pass: &str,
+        certificate: String,
+    ) -> CoreResult<Account> {
         let base = clean_base(url)?;
         let u = user.trim().to_string();
         if u.is_empty() || pass.is_empty() {
@@ -121,7 +168,10 @@ impl NavidromeClient {
             token,
             server: String::new(),
             server_version: String::new(),
+            certificate,
+            trusted_client: None,
         };
+        login.prepare_client()?;
         let res = self.call_with(&login, "ping", &[]).await?;
         login.server = res
             .get("type")
@@ -178,14 +228,27 @@ impl NavidromeClient {
         }
 
         let endpoint = format!("{}/rest/{method}", l.base);
-        let resp = self
-            .client
+        let resp = l.trusted_client.as_deref().unwrap_or(&self.client)
             .post(&endpoint)
             .form(&form)
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|_| {
+            .map_err(|err| {
+                // Keep request URLs and authentication parameters out of diagnostics.
+                let mut cause = std::error::Error::source(&err);
+                while let Some(source) = cause {
+                    if source.to_string().to_ascii_lowercase().contains("certificate") {
+                        return CoreError::upstream(format!(
+                            "Could not verify the HTTPS certificate for {}. Check the server certificate chain and trusted issuer.",
+                            l.base
+                        ));
+                    }
+                    cause = source.source();
+                }
+                if err.is_timeout() {
+                    return CoreError::upstream(format!("Connection to {} timed out.", l.base));
+                }
                 CoreError::upstream(format!("Could not reach the server at {}.", l.base))
             })?;
 
@@ -236,7 +299,15 @@ impl NavidromeClient {
         for (k, v) in extra {
             qs.append_pair(k, v);
         }
-        format!("{}/rest/{method}?{}", l.base, qs.finish())
+        let url = format!("{}/rest/{method}?{}", l.base, qs.finish());
+        // The webview does not share the Rust client's private trust store.
+        if let Some(client) = &l.trusted_client {
+            if let Some(token) = self.proxy.register_with_client(&url, Some(Arc::downgrade(client))) {
+                let port = crate::http_server::MAIN_PORT;
+                return format!("http://127.0.0.1:{port}/proxy/stream/{token}");
+            }
+        }
+        url
     }
 
     fn cover_url(&self, l: &NavidromeLogin, id: &str, size: u32) -> String {
@@ -988,7 +1059,7 @@ impl NavidromeClient {
             "signedIn" => Ok(json!(self.signed_in())),
             "base" => Ok(json!(self.base())),
             "setLogin" => Ok(serde_json::to_value(
-                self.set_login(&str_arg(0), &str_arg(1), &str_arg(2))
+                self.set_login(&str_arg(0), &str_arg(1), &str_arg(2), str_arg(3))
                     .await?,
             )?),
             "logout" => Ok(json!(self.logout())),

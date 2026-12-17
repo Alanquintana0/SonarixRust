@@ -65,19 +65,39 @@ function ndLink(r) {
 
 // connect: the server's address, your user name and password (the password only makes the login
 // token and isn't kept)
+async function ndConfirmCertificate(file, address) {
+  const server = new URL(address.trim());
+  if (server.protocol !== 'https:') throw new Error('Use an HTTPS server address to add a certificate.');
+  if (file.size > 65536) throw new Error('Choose a certificate smaller than 64 KB.');
+  const pem = (await file.text()).trim();
+  const match = /^-----BEGIN CERTIFICATE-----\s+([a-zA-Z0-9+/=\s]+)\s+-----END CERTIFICATE-----$/.exec(pem);
+  if (!match) throw new Error('Choose one PEM certificate without a private key.');
+  const der = Uint8Array.from(atob(match[1].replace(/\s/g, '')), c => c.charCodeAt(0));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', der));
+  const fingerprint = Array.from(digest, b => b.toString(16).padStart(2, '0')).join(':').toUpperCase();
+  const trust = await winConfirm(
+    `Trust ${file.name} for ${server.origin} only?\n\nVerify the SHA-256 fingerprint with your server administrator.\n${fingerprint.slice(0, 47)}\n${fingerprint.slice(48)}\n\nLogging out removes this trust.`,
+    { title: 'TRUST CERTIFICATE', wide: true, ok: 'Trust and connect' });
+  return trust ? pem : null;
+}
+
 async function ndConnect() {
   const r = await winDialog({ title: 'CONNECT TO NAVIDROME', wide: true, ok: 'Connect',
     message: 'Your Navidrome server (any Subsonic server works too).\n\nThe address is the one you open Navidrome with in your browser, for example http://192.168.1.10:4533 or https://music.example.com.\n\nYour password makes a login token and is not saved.',
     fields: [
       { label: 'Server address', value: LS.get('ndLastUrl', ''), placeholder: 'http://...:4533', required: true },
       { label: 'User name', value: LS.get('ndLastUser', ''), required: true },
-      { label: 'Password', type: 'password', required: true }] });
+      { label: 'Password', type: 'password', required: true },
+      { label: 'Add a trusted CA certificate (optional)', type: 'file', accept: '.crt,.pem,.cer' }],
+    note: 'Only for private HTTPS servers. Choose a public CA certificate in PEM format. Leave blank to use the default trust store.' });
   if (!r) return;
-  const [url, user, pass] = r;
+  const [url, user, pass, file] = r;
   LS.set('ndLastUrl', url.trim()); LS.set('ndLastUser', user.trim());
   libStatus('Connecting to ' + url.trim() + '...');
   try {
-    const a = await ndApi('setLogin', url, user, pass);
+    const certificate = file ? await ndConfirmCertificate(file, url) : '';
+    if (certificate === null) return libStatus('Connection canceled.');
+    const a = await ndApi('setLogin', url, user, pass, certificate);
     ND.base = a.base || '';
     YT.signedIn = true; YT.account = a.handle || a.name;
     for (const k of await DB.keys()) if (k.startsWith('nd:')) await DB.del(k);   // (another server or user: nothing old shows)

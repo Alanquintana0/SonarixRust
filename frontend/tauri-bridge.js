@@ -94,7 +94,15 @@
       onYtm: cb => sub('ytm-event', cb),
       sc: (fn, args) => invoke('sc_call', { fn: String(fn || ''), args: args || [] }),
       scapi: (fn, args) => invoke('scapi_call', { fn: String(fn || ''), args: args || [] }),
-      ndapi: (fn, args) => invoke('ndapi_call', { fn: String(fn || ''), args: args || [] }),
+      ndapi: async (fn, args) => {
+        try {
+          return await invoke('ndapi_call', { fn: String(fn || ''), args: args || [] });
+        } catch (err) {
+          if (err instanceof Error) throw err;
+          const message = typeof err === 'string' ? err : err?.message;
+          throw new Error(message || 'Navidrome request failed.');
+        }
+      },
       pxapi: (fn, args) => invoke('pxapi_call', { fn: String(fn || ''), args: args || [] }),
       rbapi: (fn, args) => invoke('rbapi_call', { fn: String(fn || ''), args: args || [] }),
       pdapi: (fn, args) => invoke('pdapi_call', { fn: String(fn || ''), args: args || [] }),
