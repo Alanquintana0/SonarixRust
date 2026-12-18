@@ -569,8 +569,13 @@ pub fn handle_login_problem(app: &AppHandle, kind: &str) {
 }
 
 pub fn start_cursor_hover_poller(app: AppHandle, rt: Arc<AppRuntimeState>) {
+    // Keep the fast hit test for moving pointers. Position and scale require
+    // UI-thread calls, so reuse them briefly for a stationary pointer.
+    let mut last_cursor = None;
+    let mut last_geometry: Option<(PhysicalPosition<i32>, f64, std::time::Instant)> = None;
+    let mut delay = 40;
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(delay));
         if rt.app_quitting.load(Ordering::SeqCst) {
             break;
         }
@@ -578,26 +583,38 @@ pub fn start_cursor_hover_poller(app: AppHandle, rt: Arc<AppRuntimeState>) {
             continue;
         };
         if !main.is_visible().unwrap_or(false) {
+            delay = 250;
+            last_geometry = None;
             continue;
         }
-        let (Ok(cursor), Ok(pos), Ok(sf)) = (
-            main.cursor_position(),
-            main.outer_position(),
-            main.scale_factor(),
-        ) else {
+        delay = 40;
+        let Ok(cursor) = main.cursor_position() else {
             rt.cursor_poll_works.store(false, Ordering::SeqCst);
             continue;
         };
-        rt.cursor_poll_works.store(true, Ordering::SeqCst);
-        let lx = (cursor.x - pos.x as f64) / sf.max(1.0);
-        let ly = (cursor.y - pos.y as f64) / sf.max(1.0);
-        let rects = rt.shape_rects.lock().unwrap().clone();
-        if rects.is_empty() {
-            continue;
+        if last_cursor != Some(cursor)
+            || last_geometry.is_none_or(|(_, _, at)| at.elapsed() >= Duration::from_millis(250))
+        {
+            let (Ok(pos), Ok(sf)) = (main.outer_position(), main.scale_factor()) else {
+                rt.cursor_poll_works.store(false, Ordering::SeqCst);
+                continue;
+            };
+            last_cursor = Some(cursor);
+            last_geometry = Some((pos, sf.max(1.0), std::time::Instant::now()));
         }
-        let hit = rects
-            .iter()
-            .any(|r| lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height);
+        let Some((pos, sf, _)) = last_geometry else { continue };
+        rt.cursor_poll_works.store(true, Ordering::SeqCst);
+        let lx = (cursor.x - pos.x as f64) / sf;
+        let ly = (cursor.y - pos.y as f64) / sf;
+        let hit = {
+            let rects = rt.shape_rects.lock().unwrap();
+            if rects.is_empty() {
+                continue;
+            }
+            rects.iter().any(|r| {
+                lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height
+            })
+        };
         let prev = rt.polled_over.swap(hit, Ordering::SeqCst);
         if prev != hit {
             apply_hover(&app, &rt);

@@ -8,29 +8,27 @@ const YT = { on: false, svc: 'ytm', ready: false, signedIn: false, playlists: []
 /* The services played through a hidden website window: YouTube Music (red) and SoundCloud
    (orange). Both work the same way here; YT.svc says which one this start plays. */
 const WEB = {
-  // hue: the service's colour; lf: lightness factor (SoundCloud: the text green #3f3 becomes exactly #FF5500)
-  ytm: { name: 'YouTube Music', up: 'YOUTUBE MUSIC', pre: 'ytm:', row: 'yt', cls: 'svc-ytm', hue: 0, lf: 1, logo: 'redLogo3', logoColor: '#FF0033', queue: 'myQueueYT', liked: 'Liked music' },
-  // (snap: every ordinary text green, whatever its exact shade, becomes exactly #FF5500)
-  sc: { name: 'SoundCloud', up: 'SOUNDCLOUD', pre: 'sc:', row: 'sc', cls: 'svc-sc', color: '#FF9F27', snap: true, logo: 'scLogo5', logoColor: '#FF9F27', queue: 'myQueueSC', liked: 'Likes', edit: true, likeOn: 'Like on SoundCloud', likeOff: 'Remove from Likes' },
-  lf: { name: 'Local player', up: 'LOCAL PLAYER', pre: 'file:', row: 'lf', cls: 'svc-lf', color: '#4cc9f0', snap: true, logo: 'lfLogo1', logoColor: '#4cc9f0', queue: 'myQueueLF', liked: 'All songs' },
+  ytm: { name: 'YouTube Music', up: 'YOUTUBE MUSIC', pre: 'ytm:', row: 'yt', cls: 'svc-ytm', color: '#FF0033', logo: 'redLogo3', logoColor: '#FF0033', queue: 'myQueueYT', liked: 'Liked music' },
+  sc: { name: 'SoundCloud', up: 'SOUNDCLOUD', pre: 'sc:', row: 'sc', cls: 'svc-sc', color: '#FF9F27', logo: 'scLogo5', logoColor: '#FF9F27', queue: 'myQueueSC', liked: 'Likes', edit: true, likeOn: 'Like on SoundCloud', likeOff: 'Remove from Likes' },
+  lf: { name: 'Local player', up: 'LOCAL PLAYER', pre: 'file:', row: 'lf', cls: 'svc-lf', color: '#4cc9f0', logo: 'lfLogo1', logoColor: '#4cc9f0', queue: 'myQueueLF', liked: 'All songs' },
   // Navidrome (your own music server, Subsonic API: navidrome.js), violet
-  nd: { name: 'Navidrome', up: 'NAVIDROME', pre: 'nd:', row: 'nd', cls: 'svc-nd', color: '#B07CFF', snap: true, logo: 'ndLogo2', logoColor: '#B07CFF', queue: 'myQueueND', liked: 'Starred songs', edit: true, likeOn: 'Star on Navidrome', likeOff: 'Unstar' },
+  nd: { name: 'Navidrome', up: 'NAVIDROME', pre: 'nd:', row: 'nd', cls: 'svc-nd', color: '#B07CFF', logo: 'ndLogo2', logoColor: '#B07CFF', queue: 'myQueueND', liked: 'Starred songs', edit: true, likeOn: 'Star on Navidrome', likeOff: 'Unstar' },
   // Plex Media Server (plex.js), gold
-  px: { name: 'Plex', up: 'PLEX', pre: 'px:', row: 'px', cls: 'svc-px', color: '#E5A00D', snap: true, logo: 'pxLogo4', logoColor: '#E5A00D', logoColor2: '#1A1A1A', queue: 'myQueuePX', liked: 'Top rated songs', edit: true, likeOn: 'Rate 5 stars on Plex', likeOff: 'Clear Plex rating' },
+  px: { name: 'Plex', up: 'PLEX', pre: 'px:', row: 'px', cls: 'svc-px', color: '#E5A00D', logo: 'pxLogo4', logoColor: '#E5A00D', logoColor2: '#1A1A1A', queue: 'myQueuePX', liked: 'Top rated songs', edit: true, likeOn: 'Rate 5 stars on Plex', likeOff: 'Clear Plex rating' },
   // Radio Browser (radio.js), mint-teal
-  rb: { name: 'Radio', up: 'RADIO', pre: 'rb:', row: 'rb', cls: 'svc-rb', color: '#2EE6A8', snap: true, logo: 'rbLogo1', logoColor: '#2EE6A8', queue: 'myQueueRB', liked: 'Favorite stations', edit: false, likeOn: 'Save to Favorite stations', likeOff: 'Remove from Favorite stations' },
+  rb: { name: 'Radio', up: 'RADIO', pre: 'rb:', row: 'rb', cls: 'svc-rb', color: '#2EE6A8', logo: 'rbLogo1', logoColor: '#2EE6A8', queue: 'myQueueRB', liked: 'Favorite stations', edit: false, likeOn: 'Save to Favorite stations', likeOff: 'Remove from Favorite stations' },
   // Pandora (stations, USA only: pandora.js), blue
-  pd: { name: 'Pandora', up: 'PANDORA', pre: 'pd:', row: 'pd', cls: 'svc-pd', color: '#4F7BFF', snap: true, logo: 'pdLogo1', logoColor: '#4F7BFF', queue: 'myQueuePD', liked: 'Shuffle (all stations)' },
+  pd: { name: 'Pandora', up: 'PANDORA', pre: 'pd:', row: 'pd', cls: 'svc-pd', color: '#4F7BFF', logo: 'pdLogo1', logoColor: '#4F7BFF', queue: 'myQueuePD', liked: 'Shuffle (all stations)' },
   // TuneIn radio (tunein.js): live stations and podcasts, teal; Favorites stay on this PC
-  ti: { name: 'TuneIn', up: 'TUNEIN', pre: 'ti:', row: 'ti', cls: 'svc-ti', color: '#14D8CC', snap: true, logo: 'tiLogo1', logoColor: '#14D8CC', queue: 'myQueueTI', liked: 'Favorite stations', likeOn: 'Add to TuneIn favorites', likeOff: 'Remove from favorites' },
+  ti: { name: 'TuneIn', up: 'TUNEIN', pre: 'ti:', row: 'ti', cls: 'svc-ti', color: '#14D8CC', logo: 'tiLogo1', logoColor: '#14D8CC', queue: 'myQueueTI', liked: 'Favorite stations', likeOn: 'Add to TuneIn favorites', likeOff: 'Remove from favorites' },
 };
-// a service with an exact text colour: its hue, and how light / strong it is (the text green #3f3 becomes exactly it)
+// Sliders use hue, while text uses each service's exact RGB colour.
 const hexHsl = hex => {
   const [r, g, b] = [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, l = (mx + mn) / 2;
   let h = !d ? 0 : mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; if (h < 0) h += 360;
   return [h, d ? d / (1 - Math.abs(2 * l - 1)) : 0, l];
 };
-for (const w of Object.values(WEB)) if (w.color) { const [h, s, l] = hexHsl(w.color); Object.assign(w, { hue: h, lf: l / 0.6, snapS: s, snapL: l }); }
+for (const w of Object.values(WEB)) w.hue = hexHsl(w.color)[0];
 // the volume bar's colour follows the level, as in Spotify mode (green to red): YouTube Music red
 // to pink at max, SoundCloud orange to yellow at max
 WEB.ytm.volFrom = 360; WEB.ytm.volTo = 320;
@@ -360,95 +358,31 @@ function serviceSwitch() {
     const s = b.dataset.s;
     if (s === cur) return close();
     el.querySelector('.svc-toggle').className = 'svc-toggle on-' + s; knobAt(s);   // the knob slides over
+    applyServiceTheme(s);
     showMsg(`SWITCHING TO ${SVC_NAME[s].toUpperCase()}...`, 3000);
     setTimeout(() => switchService(s), 150);
   });
 }
 
-/* ---------- red theme ----------
-   Every green in the style sheets gets a red twin while YouTube Music is used. Nothing in the
-   style sheets changes; these are added on top. The canvases (time digits, mini visualizer) are
-   tinted the same way. */
-function redTheme() {
-  const CLS = W().cls, HUE = W().hue, LF = W().lf, SNAP = !!W().snap;
-  document.body.classList.add(CLS);
-  const hex = n => n.toString(16).padStart(2, '0');
-  const toRed = (r, g, b, a) => {
-    const R = r / 255, G = g / 255, B = b / 255, mx = Math.max(R, G, B), mn = Math.min(R, G, B), l = (mx + mn) / 2, dd = mx - mn;
-    if (!dd) return null;
-    let s = dd / (1 - Math.abs(2 * l - 1));
-    let h = mx === R ? ((G - B) / dd) % 6 : mx === G ? (B - R) / dd + 2 : (R - G) / dd + 4; h *= 60; if (h < 0) h += 360;
-    if (h < 70 || h > 170 || s < 0.25) return null;          // only greens
-    let l2 = Math.min(1, l * LF);
-    if (SNAP && l >= 0.33 && l <= 0.7) { l2 = W().snapL; s = W().snapS; }   // a text green: exactly the service's colour
-    else if (SNAP) l2 = l;                                      // dark and light greens keep their shade
-    h = (h - 120 + HUE + 360) % 360;                        // green -> the service's colour, same lightness / strength
-    const c = (1 - Math.abs(2 * l2 - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l2 - c / 2;
-    const [r1, g1, b1] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
-    const out = [r1, g1, b1].map(v => Math.round((v + m) * 255));
-    return a == null ? '#' + out.map(hex).join('') : `rgba(${out.join(',')},${a})`;
-  };
-  const conv = val => {
-    let changed = false;
-    const v = val.replace(/#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b|rgba?\(([^)]+)\)/gi, (all, h, args) => {
-      let r, g, b, a = null;
-      if (h) {
-        const f = h.length <= 4 ? [...h].map(c => c + c).join('') : h;
-        r = parseInt(f.slice(0, 2), 16); g = parseInt(f.slice(2, 4), 16); b = parseInt(f.slice(4, 6), 16);
-        if (f.length === 8) a = +(parseInt(f.slice(6, 8), 16) / 255).toFixed(3);
-      } else {
-        const p = args.split(/[\s,/]+/).filter(Boolean).map(parseFloat);
-        [r, g, b] = p; if (p.length > 3) a = p[3];
-      }
-      const red = toRed(r, g, b, a);
-      if (!red) return all;
-      changed = true; return red;
-    });
-    return changed ? v : null;
-  };
-  const prefix = sel => sel.split(',').map(s => {
-    s = s.trim();
-    if (/^(:root|html)$/.test(s)) return 'body.' + CLS;
-    if (/^html[.:\[]/.test(s)) return s.replace(/^(html\S*)/, '$1 body.' + CLS);
-    if (/^body\b/.test(s)) return s.replace(/^body/, 'body.' + CLS);
-    return `body.${CLS} ` + s;
-  }).join(',');
-  const css = [];
-  const scan = rules => {
-    for (const r of rules) {
-      if (r.cssRules && !r.selectorText) { scan(r.cssRules); continue; }   // @media and the like
-      // the logo is tinted as a whole below (recolouring its rules too would hide the picture)
-      if (!r.selectorText || !r.style || /\.badge|#acct|svc-sp|svc-yt|svc-sc|svc-nd|svc-px|svc-rb|svc-pd|svc-ti/.test(r.selectorText)) continue;   // (mixed playlists keep each service's colour)
-      const decl = [];
-      // a rule with green in it is copied whole (its other parts too), so the red copies
-      // override each other in the same order as the originals do
-      let green = false;
-      for (let i = 0; i < r.style.length; i++) {
-        const p = r.style[i], v = r.style.getPropertyValue(p), red = conv(v);
-        if (red) green = true;
-        // colour parts only: layout (sizes, spacing) stays exactly as the original decides
-        if (red || /color|background|shadow|fill|stroke|filter|clip/.test(p)) decl.push(`${p}:${red || v}${r.style.getPropertyPriority(p) ? ' !important' : ''}`);
-      }
-      if (!green) continue;
-      if (decl.length) css.push(`${prefix(r.selectorText)}{${decl.join(';')}}`);
-    }
-  };
-  for (const sh of document.styleSheets) { try { scan(sh.cssRules); } catch {} }
-  // drawn or coloured by code (time digits, mini visualizer, the volume slider's colour, the logo)
-  css.push(`body.${CLS} #timecv,body.${CLS} #viscv{filter:hue-rotate(${HUE - 120}deg) saturate(1.1)${LF < 1 ? ` brightness(${LF.toFixed(2)})` : ''}}`);
-  // balance: a plain line in the service's colour; volume: its colour follows the level (ytVolHue)
-  css.push(`body.${CLS} .hslider.bal::before{background:linear-gradient(hsl(${HUE},100%,68%),hsl(${HUE},78%,42%))!important}`);
-  css.push(`body.${CLS} .hslider.vol::before{background:linear-gradient(hsl(var(--sh,${Math.round(HUE)}),100%,68%),hsl(var(--sh,${Math.round(HUE)}),78%,42%))!important}`);
-  const vh = ytVolHue(S.vol); if (vh != null) $('#vol').style.setProperty('--sh', vh);
-  const st = document.createElement('style'); st.id = 'svc-red'; st.textContent = css.join('\n');
-  document.head.appendChild(st);
-  redLogo();
-}
-/* The logo, redrawn pixel by pixel: every green becomes the exact red of the text (the same
-   hue as the text's red; each pixel keeps its own light and shade). */
-function redLogo() {
-  const CLS = W().cls;
-  redLogoUrl(url => { const st = document.createElement('style'); st.textContent = `body.${CLS} #acct{background-image:url(${url})!important}`; document.head.appendChild(st); }, YT.svc);
+// The root variables work for late-loaded skins and dynamically inserted text too.
+function applyServiceTheme(service) {
+  const theme = WEB[service];
+  document.body.classList.toggle('service-themed', !!theme);
+  const root = document.documentElement.style;
+  for (const w of Object.values(WEB)) document.body.classList.toggle(w.cls, w === theme);
+  if (theme) {
+    root.setProperty('--service-color', theme.color);
+    root.setProperty('--service-hue', theme.hue);
+    root.setProperty('--service-filter', `hue-rotate(${theme.hue - 120}deg) saturate(1.1)`);
+  } else {
+    for (const key of ['color', 'hue', 'filter']) root.removeProperty('--service-' + key);
+  }
+  const logo = $('#acct');
+  logo.style.removeProperty('--service-logo');
+  if (theme) redLogoUrl(url => {
+    if (document.body.classList.contains(theme.cls)) logo.style.setProperty('--service-logo', `url(${url})`);
+  }, service);
+  lastTimeKey = '';
 }
 function redLogoUrl(use, svc = YT.svc) {
   // drawn once, then kept: the logo in the service's colour is there from the first moment after that
@@ -1087,7 +1021,7 @@ async function ytAccount() {
 async function ytStart(svc = 'ytm') {
   YT.on = true; YT.svc = svc;
   QU.items = LS.get(W().queue, []);   // the service's own queue
-  redTheme();
+  const vh = ytVolHue(S.vol); if (vh != null) $('#vol').style.setProperty('--sh', vh);
   renderStatus();   // the display's idle text was written for Spotify before the choice
   $('.lyr-src').textContent = 'lyrics';
   $('#login').style.display = 'none'; $('#libmain').style.display = '';

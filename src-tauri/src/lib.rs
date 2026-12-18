@@ -110,6 +110,14 @@ pub fn run() {
     let gpu_cfg = load_gpu_config(&paths.user_data);
     let cli_disable_gpu = args.iter().any(|a| a == "--disable-gpu");
     let gpu_off = gpu_off_now(&gpu_cfg, cli_disable_gpu);
+    // Without a render node, sharing GPU buffers adds overhead to the
+    // software-rendered transparent window. Respect explicit renderer choices.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && (gpu_off || (gpu_cfg.mode == "auto" && !std::path::Path::new("/dev/dri").exists()))
+    {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     let tray_cfg = load_tray_config(&paths.user_data);
 
     let version = env!("CARGO_PKG_VERSION").to_string();

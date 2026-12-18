@@ -93,6 +93,13 @@ function skinTextColor(bm, main) {
   return col;
 }
 
+function skinGreen(color) {
+  const [r, g, b] = /^#[0-9a-f]{6}$/i.test(color)
+    ? [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
+    : (color.match(/\d+/g) || []).map(Number);
+  return g > Math.max(r, b) && g - Math.min(r, b) >= g * 0.25;
+}
+
 // how well two colours (#rrggbb or rgb()) stand apart: 1 = the same, 21 = black on white
 function skinContrast(a, b) {
   const lum = c => {
@@ -154,7 +161,14 @@ async function skinApply(name) {
   const r = document.documentElement.style;
   for (const [k, u] of Object.entries(url)) r.setProperty('--sk-' + k, `url(${u})`);
   for (const [k, u] of Object.entries(cut)) if (u) r.setProperty('--sc-' + k, `url(${u})`);
-  for (const [k, c] of Object.entries(col)) if (c) r.setProperty('--sk-c-' + k, c);
+  // A skin can finish loading before or after service selection. Keep the
+  // reference live so that either order gives the same text colour.
+  const foregrounds = new Set(['text', 'plNormal', 'itemFg', 'headText', 'winText', 'btnText', 'tabOnText', 'plCurrent']);
+  for (const [k, c] of Object.entries(col)) {
+    if (!c) continue;
+    const accent = foregrounds.has(k) && skinGreen(c);
+    r.setProperty('--sk-c-' + k, accent ? `var(--service-color, ${c})` : c);
+  }
   let st = $('#skin-css'); if (!st) { st = document.createElement('style'); st.id = 'skin-css'; document.head.appendChild(st); }
   st.textContent = SKIN_CSS;
   document.body.classList.add('skinned');
