@@ -519,7 +519,7 @@ async function lfSongInfo(t) {
 async function lfStart() {
   YT.on = true; YT.svc = 'lf'; YT.ready = true; YT.signedIn = true;
   QU.items = LS.get(W().queue, []);
-  redTheme();
+  $('#vol').style.setProperty('--sh', ytVolHue(S.vol));
   renderStatus();
   $('.lyr-src').textContent = 'lyrics: local / lrclib';
   $('#login').style.display = 'none'; $('#libmain').style.display = '';

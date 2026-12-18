@@ -530,7 +530,7 @@ function setVol(v, quiet, fromRemote) {
 setInterval(() => {
   // only while a song is loaded on this player: before that, the player reports 0 and that
   // would wrongly mute Soranix
-  if (!S.player || !S.deviceId || !S.track || Date.now() - (S.volSetAt || 0) < 1000) return;
+  if (YT.on || !S.player || !S.deviceId || !S.track || Date.now() - (S.volSetAt || 0) < 1000) return;
   S.player.getVolume().then(v => {
     if (typeof v !== 'number' || Date.now() - (S.volSetAt || 0) < 1000) return;
     const pct = Math.round(v * 100);
@@ -576,10 +576,10 @@ function renderStatus() {
 
 /* 7-segment time display */
 const SEG = { 0: 'abcdef', 1: 'bc', 2: 'abdeg', 3: 'abcdg', 4: 'bcfg', 5: 'acdfg', 6: 'acdefg', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg' };
-function digit(c, x, d, lit) {
+function digit(c, x, d, lit, ink) {
   const w = 9, h = 13, k = 2, y = 1, mid = y + (h - k) / 2;
   const R = { a: [x + 1, y, w - 2, k], d: [x + 1, y + h - k, w - 2, k], g: [x + 1, mid, w - 2, k], f: [x, y + 1, k, h / 2 - 1], b: [x + w - k, y + 1, k, h / 2 - 1], e: [x, mid + 1, k, h / 2 - 1], c: [x + w - k, mid + 1, k, h / 2 - 1] };
-  for (const s in R) { c.fillStyle = lit && SEG[d]?.includes(s) ? '#00e000' : '#0b2a0b'; c.fillRect(...R[s]); }
+  for (const s in R) { c.fillStyle = lit && SEG[d]?.includes(s) ? ink : '#0b2a0b'; c.fillRect(...R[s]); }
 }
 let lastTimeKey = '';
 function drawTime() {
@@ -595,10 +595,11 @@ function drawTime() {
   lastTimeKey = key;
   if (skinTime(c, m, s, lit, left)) return;   // (a skin: its own digits)
   c.clearRect(0, 0, cv.width, cv.height);
-  c.fillStyle = lit && left ? '#00e000' : '#0b2a0b'; c.fillRect(1, 7, 5, 2);
+  const ink = YT.on ? W().color : '#00e000';
+  c.fillStyle = lit && left ? ink : '#0b2a0b'; c.fillRect(1, 7, 5, 2);
   const str = String(m).padStart(2, '0') + String(s).padStart(2, '0');
-  [8, 20, 35, 47].forEach((x, i) => digit(c, x, str[i], lit));
-  c.fillStyle = lit ? '#00e000' : '#0b2a0b'; c.fillRect(31, 4, 2, 2); c.fillRect(31, 10, 2, 2);
+  [8, 20, 35, 47].forEach((x, i) => digit(c, x, str[i], lit, ink));
+  c.fillStyle = lit ? ink : '#0b2a0b'; c.fillRect(31, 4, 2, 2); c.fillRect(31, 10, 2, 2);
 }
 
 /* Visualizer. Spotify's audio is DRM-protected, so browsers never expose the waveform:
@@ -669,6 +670,18 @@ function drawMarquee(now) {
     if (span.dataset.mode !== 'msg' || span.dataset.txt !== ub) { span.dataset.mode = 'msg'; S.marqHalf = 0; setPx(span, ub); span.style.transform = ''; }
     return;
   }
+  // A scrolling idle prompt repaints the full transparent window in WebKit.
+  // Keep the full hint available on hover and scroll song titles as usual.
+  if (!S.track) {
+    if (span.dataset.mode !== 'idle' || span.dataset.base !== S.marqBase) {
+      span.dataset.mode = 'idle'; span.dataset.base = S.marqBase;
+      span.style.transform = ''; S.marqHalf = 0;
+      setPx(span, YT.on ? W().up : 'SORANIX - SPOTIFY');
+      box.title = S.marqBase;
+    }
+    return;
+  }
+  if (box.title) box.removeAttribute('title');
   const loop = S.marqBase + '  ***  ';
   if (span.dataset.mode !== 'scroll' || span.dataset.base !== loop) {
     span.dataset.mode = 'scroll'; span.dataset.base = loop; setPx(span, loop + loop); S.marqX = 0;
@@ -685,15 +698,28 @@ const frameMs = window.desktop?.platform === 'linux' ? 50 : 31;
    (the browser doesn't: background throttling is off so playback keeps going). */
 S.layerHidden = false;
 const unseen = () => document.visibilityState === 'hidden' || S.layerHidden;
-window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; if (v) { lastTimeKey = ''; visIdle = false; VZ.idle = false; } });
-/* While nothing moves (paused or stopped, the visualizer settled, no Visualizer window), and
-   while nobody can see Soranix, the next look comes from a light timer instead of every screen
-   refresh, so Chromium's drawing (and the graphics process) can rest. Playing is unchanged. */
-const frameCalm = () => unseen() || (!(S.track && !S.paused && !S.stopped) && visIdle && !isShown('vz') && !S.seeking);
+let frameStarted = false, frameTimer = 0, frameRaf = 0;
+function refreshVisibility() {
+  if (!frameStarted) return;
+  clearTimeout(frameTimer);
+  cancelAnimationFrame(frameRaf);
+  if (unseen()) {
+    if (MD.raf) cancelAnimationFrame(MD.raf);
+    MD.raf = 0;
+    return;
+  }
+  lastTimeKey = ''; visIdle = false; VZ.idle = false;
+  frameRaf = requestAnimationFrame(frame);
+  if (MD.vis && isShown('md') && !MD.raf) MD.raf = requestAnimationFrame(mdFrame);
+}
+document.addEventListener('visibilitychange', refreshVisibility);
+window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; refreshVisibility(); });
+// Poll only the idle display. Playback, seeking and visualizers stay responsive.
 function frame(now) {
-  if (frameCalm()) setTimeout(() => frame(performance.now()), unseen() ? 250 : 70);
-  else requestAnimationFrame(frame);
-  if (unseen()) return;                                       // minimized / in the tray: draw nothing
+  if (unseen()) return;
+  const calm = !(S.track && !S.paused && !S.stopped) && visIdle && !isShown('vz') && !S.seeking;
+  if (calm) frameTimer = setTimeout(() => frame(performance.now()), S.track ? 75 : 200);
+  else frameRaf = requestAnimationFrame(frame);
   if (now - lastFrame < frameMs) return;
   lastFrame = now;
   drawTime(); drawVis(); drawMarquee(now); lyricsTick();
@@ -2001,7 +2027,7 @@ function reportShape() {
   if (key !== lastShape) { lastShape = key; window.desktop.layerShape(rects, !!full); }
 }
 // cheap check a few times a second (windows move, menus open, dialogs appear, sizes change)
-if (window.desktop) setInterval(() => { if (!S.layerHidden) reportShape(); }, 150);
+if (window.desktop) setInterval(() => { if (!unseen()) reportShape(); }, 150);
 /* A window's place, to save. A closed window isn't drawn, so its offsetLeft / offsetTop are 0:
    it keeps the place it was given (style.left / top), or the one saved before. */
 function winPos(el, before) {
@@ -2651,15 +2677,17 @@ async function boot() {
   skinStart();   // the skin you wear (main menu > Skins): before Choose your music, so it wears it too
   songExtrasStart();   // Settings > Song on the taskbar button / Song popup
   startupSound();      // Settings > Startup sound
-  requestAnimationFrame(frame);
+  frameStarted = true;
+  refreshVisibility();
   const p = new URLSearchParams(location.search);
   // Spotify or YouTube Music (coming back from Spotify's login page: Spotify, of course)
   // (Choose your music opens on the player's monitor: the monitors must be known first)
   await Promise.race([S.displaysReady, sleep(1500)]);
   const svc = p.has('code') || p.has('error') ? 'spotify' : await chooseService();
+  applyServiceTheme(svc);
   setTimeout(S.svcChosenNow, 0);
   linkSetup();   // paste / drag / copied links, spotify: links
-  if (svc === 'spotify') setTimeout(() => spwReady(), 4000);   // the Spotify web session starts in the background   // (YouTube Music / SoundCloud: once ytStart below has begun)
+  if (svc === 'spotify' && (LS.get('token') || LS.get('spFree', false))) setTimeout(() => spwReady(), 4000);   // the Spotify web session starts in the background   // (YouTube Music / SoundCloud: once ytStart below has begun)
   // (each start shows the windows after its first, instant part: theme, library, account)
   if (svc === 'lf') {
     window.desktop?.ytm?.('stop'); window.desktop?.sc?.('stop'); window.desktop?.spw?.('stop');
@@ -4268,6 +4296,9 @@ function pxSVG(text, bold = false) {
 function setPx(el, text, bold = el?.dataset?.pxBold === '1') {
   if (!el) return;
   text = String(text ?? '');
+  if (el.dataset.txt === text && el.dataset.pxRenderedBold === String(bold)
+      && (text === '' ? !el.hasChildNodes() : el.firstElementChild?.classList.contains('pxs') || el.textContent === text)) return;
+  el.dataset.pxRenderedBold = String(bold);
   el.dataset.txt = text;
   el.setAttribute('aria-label', text);
   const svg = text === '' ? '' : pxSVG(text, bold);
@@ -5239,7 +5270,8 @@ function mdRenderSize(w, h) {
 }
 function mdFrame(now) {
   if (!MD.vis || !isShown('md')) { MD.raf = 0; return; }
-  if (unseen() || now - mdLast < 1000 / 60 - 2) { MD.raf = requestAnimationFrame(mdFrame); return; }
+  if (unseen()) { MD.raf = 0; return; }
+  if (now - mdLast < 1000 / 60 - 2) { MD.raf = requestAnimationFrame(mdFrame); return; }
   mdLast = now;
   const cv = $('#mdcv'), w = cv.clientWidth, h = cv.clientHeight;
   if (w > 0 && h > 0) {
@@ -6472,7 +6504,7 @@ function drawMini(now) {
   if (MINI.timeKey !== t) { MINI.timeKey = t; setPx($('#mini-time'), t); }
   $('#mini-time').style.visibility = has && S.paused && Math.floor(now / 500) % 2 ? 'hidden' : '';
   const box = $('#mini-marq'), span = $('#mini-text');
-  const text = S.msg && now < S.msgUntil ? S.msg : updateBanner(now) || S.marqBase;
+  const text = S.msg && now < S.msgUntil ? S.msg : updateBanner(now) || (S.track ? S.marqBase : YT.on ? W().up : 'SORANIX');
   if (MINI.textKey !== text) { MINI.textKey = text; MINI.x = 0; setPx(span, text + '  ***  ' + text); span.style.transform = ''; MINI.wide = 0; }
   if (!MINI.wide) MINI.wide = span.offsetWidth / 2 || 1;
   if (MINI.wide <= box.clientWidth) { if (span.dataset.txt !== text) setPx(span, text); }
@@ -7523,7 +7555,7 @@ function songExtrasTick() {
   if (key && key !== songExtrasKey && LS.get('songPopup', false) && window.desktop?.songPopup) {
     const imgs = t.album?.images || [];
     const c = SKIN.on ? SKIN.colors : {};
-    window.desktop.songPopup({ title: t.name, artist, img: (imgs[1] || imgs[0])?.url || '', bg: c.plBg, fg: c.plNormal, hi: c.plCurrent });
+    window.desktop.songPopup({ title: t.name, artist, img: (imgs[1] || imgs[0])?.url || '', bg: c.plBg, fg: YT.on ? W().color : c.plNormal, hi: c.plCurrent });
   }
   if (key) songExtrasKey = key;
 }
