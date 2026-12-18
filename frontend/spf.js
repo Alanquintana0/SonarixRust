@@ -29,6 +29,7 @@ async function spfEnsureSession() {
   if (!window.desktop?.spw) throw new Error('Spotify Free needs the desktop app');
   SPW.on = true;
   if (!(await spwReady())) {
+    await new Promise(r => setTimeout(r, 1200));
     SPW.checked = 0;
     if (!(await spwReady())) throw new Error('Spotify web session is signed out — sign in again');
   }
@@ -812,7 +813,8 @@ async function startSpotifyFreeLogin() {
   if (btn) { btn.disabled = true; btn.textContent = 'Checking Spotify session...'; }
   try {
     SPW.on = true; SPW.checked = 0;
-    const st = await window.desktop.spw('status');
+    let st = null;
+    try { st = await window.desktop.spw('status'); } catch {}
     if (st?.signedIn) {
       SPF.on = true; LS.set('spFree', true); LS.del('me');
       if (btn) { btn.disabled = false; btn.textContent = 'Sign in with Spotify Free'; }
@@ -853,6 +855,8 @@ function setupSpotifyFree() {
       await onConnected();
     } else if (ev === 'login-cancel') {
       loginError('Spotify sign-in was cancelled.');
+    } else if (ev === 'login-timeout') {
+      loginError('Spotify sign-in timed out. Please try again.');
     }
   });
 }
