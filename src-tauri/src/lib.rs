@@ -125,7 +125,12 @@ pub fn run() {
     let runtime = AppRuntimeState::new(start_link_val, tray_cfg.clone(), gpu_cfg, gpu_off);
     let audio = AudioControlState::new();
     let api_asker = ChannelPageAsker::new(Duration::from_secs(5));
-    let navidrome = NavidromeClient::new(paths.user_data.clone(), Arc::clone(&locker), client.clone());
+    let navidrome = NavidromeClient::new(
+        paths.user_data.clone(),
+        Arc::clone(&locker),
+        client.clone(),
+        Arc::clone(&proxy_registry),
+    );
     let soundcloud = SoundCloudClient::new(paths.user_data.clone(), client.clone());
     let eval_broker = WebviewEvalBroker::new();
     let webviews = WebviewManager::new(paths.clone(), Arc::clone(&eval_broker));

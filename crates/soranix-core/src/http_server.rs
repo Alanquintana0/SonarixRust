@@ -56,7 +56,7 @@ const MAX_PROXY_URLS: usize = 512;
 
 #[derive(Default)]
 pub struct StreamProxyRegistry {
-    by_token: Mutex<HashMap<String, String>>,
+    by_token: Mutex<HashMap<String, (String, Option<std::sync::Weak<reqwest::Client>>)>>,
     order: Mutex<VecDeque<String>>,
 }
 
@@ -66,6 +66,14 @@ impl StreamProxyRegistry {
     }
 
     pub fn register_url(&self, upstream_url: &str) -> Option<String> {
+        self.register_with_client(upstream_url, None)
+    }
+
+    pub(crate) fn register_with_client(
+        &self,
+        upstream_url: &str,
+        client: Option<std::sync::Weak<reqwest::Client>>,
+    ) -> Option<String> {
         let parsed = Url::parse(upstream_url).ok()?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return None;
@@ -78,7 +86,7 @@ impl StreamProxyRegistry {
                 map.remove(&old);
             }
         }
-        map.insert(token.clone(), upstream_url.to_string());
+        map.insert(token.clone(), (upstream_url.to_string(), client));
         order.push_back(token.clone());
         Some(token)
     }
@@ -91,7 +99,7 @@ impl StreamProxyRegistry {
     }
 
     pub fn lookup(&self, token: &str) -> Option<String> {
-        self.by_token.lock().unwrap().get(token).cloned()
+        self.by_token.lock().unwrap().get(token).map(|v| v.0.clone())
     }
 }
 
@@ -375,12 +383,19 @@ async fn handle_proxy_stream(
     if method != Method::GET && method != Method::HEAD {
         return (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed").into_response();
     }
-    let Some(upstream) = state.proxy_registry.lookup(&token) else {
+    let Some((upstream, client)) = state.proxy_registry.by_token.lock().unwrap().get(&token).cloned() else {
         return (StatusCode::NOT_FOUND, "Unknown stream token").into_response();
     };
 
-    let mut builder = state
-        .client
+    // A proxy token must not keep a signed-out account's trust alive.
+    let client = match client {
+        Some(weak) => match weak.upgrade() {
+            Some(client) => client,
+            None => return (StatusCode::GONE, "Session ended").into_response(),
+        },
+        None => Arc::new(state.client.clone()),
+    };
+    let mut builder = client
         .get(&upstream)
         .header(header::USER_AGENT, "Soranix/1.0");
     if let Some(range) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {

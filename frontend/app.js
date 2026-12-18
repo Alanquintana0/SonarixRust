@@ -483,19 +483,36 @@ function placeH(el, f) {
   const v = Math.round(Math.max(0, Math.min(1, f)) * (w - edge - t)) + 'px';
   if (el.firstElementChild.style.left !== v) el.firstElementChild.style.left = v;
 }
+function sliderDrag(el, move, end, cancel) {
+  let pointer = null;
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || pointer !== null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.setPointerCapture(e.pointerId);
+    pointer = e.pointerId;
+    move(e);
+  });
+  el.addEventListener('pointermove', e => {
+    if (e.pointerId === pointer) move(e);
+  });
+  const finish = e => {
+    if (e.pointerId !== pointer) return;
+    pointer = null;
+    if (e.type === 'pointerup') end?.(e);
+    else cancel?.();
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    el.addEventListener(type, finish);
+  }
+}
 function hDrag(el, onMove, onEnd) {
   const frac = ev => {
     const r = el.getBoundingClientRect(), [w, t] = thumbOf(el), k = r.width / w;
     return Math.max(0, Math.min(1, (ev.clientX - r.left - (t / 2) * k) / ((w - t) * k)));
   };
-  el.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault(); e.stopPropagation();
-    el.setPointerCapture(e.pointerId);
-    onMove(frac(e));
-    const mv = ev => onMove(frac(ev));
-    const up = ev => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); onEnd?.(frac(ev)); };
-    el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
+  sliderDrag(el, e => onMove(frac(e)), e => onEnd?.(frac(e)), () => {
+    if (el.id === 'seek' || el.id === 'mseek') S.seeking = false;
   });
 }
 function setVol(v, quiet, fromRemote) {
@@ -3890,7 +3907,7 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
         `${image.url ? `<img src="${esc(image.url)}" alt="">` : '<img alt="" style="display:none">'}` +
         `<span class="dlg-imgtxt">\u270E Choose photo</span></div><div class="dlg-fields">` : '') +
       fields.map((f, i) => `<label class="dlg-f">${f.label ? `<span>${esc(f.label)}</span>` : ''}` +
-        `<input data-i="${i}"${f.type ? ` type="${esc(f.type)}"` : ''} value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" spellcheck="false" autocomplete="off"></label>`).join('') +
+        `<input data-i="${i}"${f.accept ? ` accept="${esc(f.accept)}"` : ''}${f.type ? ` type="${esc(f.type)}"` : ''} value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" spellcheck="false" autocomplete="off"></label>`).join('') +
       (image ? `</div></div><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-file hidden>` : '') +
       (note ? `<div class="dlg-note">${esc(note)}</div>` : '') +
       `<div class="dlg-btns">${cancel ? `<button class="btn" data-c>${esc(cancel)}</button>` : ''}` +
@@ -3916,7 +3933,7 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
       const vals = inputs.map(x => x.value);
       const miss = fields.findIndex((f, i) => f.required && !vals[i].trim());
       if (miss >= 0) { inputs[miss].focus(); inputs[miss].classList.add('need'); return; }
-      const out = vals.map(v => v.trim());
+      const out = vals.map((v, i) => inputs[i].type === 'file' ? inputs[i].files[0] : v.trim());
       if (image) out.image = picked;
       done(out);
     };
@@ -3924,7 +3941,7 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
       if (!active()) return;   // (another window is in front: its keys are its own)
       e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); done(no); }
-      else if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      else if (e.key === 'Enter' && e.target.type !== 'file') { e.preventDefault(); submit(); }
     };
     addEventListener('keydown', key, true);
     $('[data-ok]', back).onclick = submit;
@@ -6130,11 +6147,9 @@ function setupEq() {
     if (i < 0) l.dataset.px = 'PREAMP';
     setPx(l, i < 0 ? tr('PREAMP') : EQ_LBL[i]);
     const set = v => { v = Math.max(-12, Math.min(12, Math.round(v * 10) / 10)); if (i < 0) EQS.pre = v; else EQS.bands[i] = v; eqChanged(); };
-    s.addEventListener('pointerdown', e => {
-      e.preventDefault(); s.setPointerCapture(e.pointerId);
-      const at = ev => { const r = s.getBoundingClientRect(), z = r.height / 63; set(12 - ((ev.clientY - r.top) / z - 5.5) / 52 * 24); };
-      at(e); s.onpointermove = at;
-      s.onpointerup = () => { s.onpointermove = s.onpointerup = null; };
+    sliderDrag(s, e => {
+      const r = s.getBoundingClientRect(), z = r.height / 63;
+      set(12 - ((e.clientY - r.top) / z - 5.5) / 52 * 24);
     });
     s.addEventListener('dblclick', () => set(0));
     s.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); set((i < 0 ? EQS.pre : EQS.bands[i]) + (e.deltaY < 0 ? 1 : -1)); }, { passive: false });

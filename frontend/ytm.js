@@ -823,7 +823,9 @@ function ytRenderTree() {
             : YT.svc === 'pd' ? [['pdlogin', 'Sign in to Pandora']]
             : [['ytlogin', 'Sign in to ' + W().name]]),
     // (the YouTube Music window itself stays hidden; it only shows for signing in, when you're signed out)
-    ...(YT.signedIn && YT.svc !== 'rb' && YT.svc !== 'ti' ? [['grp', 'Account'], ['ytlogout', 'Log out' + (YT.account ? ' ' + YT.account : '')]] : []),
+    ...(YT.signedIn && YT.svc !== 'rb' && YT.svc !== 'ti' ? [['grp', 'Account'],
+      ...(YT.svc === 'nd' ? [['ndlogin', 'Reconnect / change certificate']] : []),
+      ['ytlogout', 'Log out' + (YT.account ? ' ' + YT.account : '')]] : []),
   ];
   $('#tree').innerHTML = nodes.map(([id, label, lvl]) => id === 'grp'
     ? `<div class="node grp">${esc(label)}</div>`

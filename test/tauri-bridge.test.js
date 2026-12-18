@@ -157,3 +157,23 @@ test('installHoverTracking toggles ui_hover on UI hit and miss', () => {
 
   assert.deepEqual(events, [true, false]);
 });
+
+test('Navidrome login exposes Tauri failures as readable errors', async () => {
+  for (const [failure, expected] of [
+    ['Certificate verification failed', 'Certificate verification failed'],
+    [{ message: 'Login denied' }, 'Login denied'],
+    [new Error('Connection timed out'), 'Connection timed out'],
+    [undefined, 'Navidrome request failed.'],
+  ]) {
+    const desktop = createDesktopBridge({
+      platform: 'linux',
+      listen: () => {},
+      invoke: async (command, payload) => {
+        assert.equal(command, 'ndapi_call');
+        assert.equal(payload.fn, 'setLogin');
+        throw failure;
+      },
+    });
+    await assert.rejects(desktop.ndapi('setLogin', []), { name: 'Error', message: expected });
+  }
+});
