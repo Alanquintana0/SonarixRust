@@ -98,7 +98,7 @@ pub type ScCookieLookup = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Str
 struct ActiveJob {
     cancelled: Arc<AtomicBool>,
     child_pids: Arc<Mutex<Vec<u32>>>,
-    sc_dir: Mutex<Option<PathBuf>>,
+    sc_dir: Mutex<Option<tempfile::TempDir>>,
 }
 
 pub struct DownloadManager {
@@ -527,9 +527,7 @@ impl DownloadManager {
             for pid in j.child_pids.lock().unwrap().clone() {
                 kill_pid(pid);
             }
-            if let Some(d) = j.sc_dir.lock().unwrap().take() {
-                let _ = fs::remove_dir_all(d);
-            }
+            drop(j.sc_dir.lock().unwrap().take());
         }
     }
 
@@ -613,9 +611,7 @@ impl DownloadManager {
             }
         }
 
-        if let Some(d) = job.sc_dir.lock().unwrap().take() {
-            let _ = fs::remove_dir_all(d);
-        }
+        drop(job.sc_dir.lock().unwrap().take());
         self.jobs.lock().unwrap().remove(&job_id);
         self.emit(json!({
             "type": "end",
@@ -633,12 +629,15 @@ impl DownloadManager {
         if !tok_re.is_match(&tok) {
             return None;
         }
-        let dir = self
-            .paths
-            .temp_dir
-            .join(format!("soranix-sc-{}-{}", std::process::id(), rand::random::<u32>()));
-        fs::create_dir_all(&dir).ok()?;
-        let cookie_file = dir.join("cookies.txt");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("soranix-sc-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(&self.paths.temp_dir).ok()?;
+        let cookie_file = dir.path().join("cookies.txt");
         let content = format!(
             "# Netscape HTTP Cookie File\n.soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\t{tok}\n"
         );

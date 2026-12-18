@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -164,12 +165,30 @@ fn asset_content_type(rel: &str) -> &'static str {
 }
 
 pub fn build_router(state: HttpServerState) -> Router {
+    router_for_port(state, MAIN_PORT)
+}
+
+fn router_for_port(state: HttpServerState, port: u16) -> Router {
+    let numeric = format!("127.0.0.1:{port}");
+    let local = format!("localhost:{port}");
     Router::new()
         .route("/lf/{id}", get(handle_local_file))
         .route("/lf-art/{id}", get(handle_local_art))
         .route("/proxy/stream/{token}", get(handle_proxy_stream))
         .route("/proxy/deezer/{*rest}", get(handle_proxy_deezer))
         .fallback(get(handle_static))
+        .layer(from_fn(move |req: Request, next: Next| {
+            // The desktop webview and the localhost redirect use these two names.
+            let valid = req.headers().get(header::HOST)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|host| host == numeric || host.eq_ignore_ascii_case(&local));
+            async move {
+                if !valid {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                next.run(req).await
+            }
+        }))
         .with_state(state)
 }
 
@@ -181,7 +200,7 @@ pub async fn start_http_server(
         .await
         .map_err(|e| CoreError::internal(format!("bind 127.0.0.1:{port}: {e}")))?;
     let addr = listener.local_addr()?;
-    let app = build_router(state);
+    let app = router_for_port(state, addr.port());
     let (tx, rx) = oneshot::channel::<()>();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -231,7 +250,15 @@ async fn handle_static(State(state): State<HttpServerState>, req: Request) -> Re
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     }
 
-    let full = state.frontend_dir.join(rel);
+    let Ok(root) = state.frontend_dir.canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(full) = root.join(rel).canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !full.starts_with(&root) || !full.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Ok(bytes) = fs::read(&full) else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };
@@ -245,6 +272,14 @@ async fn handle_static(State(state): State<HttpServerState>, req: Request) -> Re
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),
     );
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    if rel == "index.html" {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'self'; object-src 'none'; base-uri 'self'"),
+        );
+    }
     (StatusCode::OK, headers, bytes).into_response()
 }
 
