@@ -37,7 +37,7 @@ use soranix_core::pandora::PandoraClient;
 use soranix_core::plex::PlexClient;
 use soranix_core::radio::RadioClient;
 use soranix_core::soundcloud::SoundCloudClient;
-use soranix_core::storage::{clear_dir_contents, AppPaths, SecretLocker};
+use soranix_core::storage::{AppPaths, SecretLocker};
 use soranix_core::tunein::TuneInClient;
 use soranix_core::updater::UpdaterManager;
 use soranix_core::yt_comments::YtCommentsClient;
@@ -56,7 +56,7 @@ use crate::windowing::{
 
 fn discover_root_dir() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if cwd.join("frontend").join("index.html").is_file() {
+    if cfg!(debug_assertions) && cwd.join("frontend").join("index.html").is_file() {
         return cwd;
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -106,7 +106,6 @@ pub fn run() {
     let env_portable = std::env::var("SORANIX_PORTABLE").is_ok_and(|v| v == "1");
     let paths = AppPaths::discover(root_dir, exe_path.as_deref(), env_portable);
     let _ = paths.ensure_user_dirs();
-    clear_dir_contents(&paths.temp_dir);
 
     let gpu_cfg = load_gpu_config(&paths.user_data);
     let cli_disable_gpu = args.iter().any(|a| a == "--disable-gpu");

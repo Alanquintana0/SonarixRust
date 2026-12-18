@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,7 +38,7 @@ impl AppPaths {
                 let ud = dirs::config_dir()
                     .unwrap_or_else(|| root_dir.join(".soranix-data"))
                     .join("Soranix");
-                let td = std::env::temp_dir().join("soranix-tmp");
+                let td = ud.join("soranix-tmp");
                 (ud, td, false)
             }
         };
@@ -86,8 +87,8 @@ impl AppPaths {
     }
 
     pub fn ensure_user_dirs(&self) -> CoreResult<()> {
-        fs::create_dir_all(&self.user_data)?;
-        fs::create_dir_all(&self.temp_dir)?;
+        create_private_dir(&self.user_data)?;
+        create_private_dir(&self.temp_dir)?;
         Ok(())
     }
 }
@@ -102,19 +103,9 @@ pub fn detect_portable(exe_path: Option<&Path>, env_portable: bool) -> Option<(P
     }
     let data_dir = exe_dir.join("data");
     let tmp_dir = data_dir.join("soranix-tmp");
-    if fs::create_dir_all(&tmp_dir).is_err() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700));
-    }
-    let probe = data_dir.join(".soranix-write-probe");
-    if fs::write(&probe, b"").is_err() {
-        return None;
-    }
-    let _ = fs::remove_file(&probe);
+    create_private_dir(&tmp_dir).ok()?;
+    // Never overwrite a pre-existing file to test portable-mode writability.
+    tempfile::NamedTempFile::new_in(&data_dir).ok()?;
     Some((data_dir, tmp_dir))
 }
 
@@ -129,37 +120,26 @@ pub fn resolve_exe_dir(exe: &Path) -> PathBuf {
     exe.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
 }
 
-pub fn clear_dir_contents(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            let _ = fs::remove_dir_all(&p);
-        } else {
-            let _ = fs::remove_file(&p);
-        }
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
+    builder.create(path)
 }
 
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> CoreResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    }
-    fs::rename(&tmp, path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    create_private_dir(parent)?;
+    // Each writer owns a unique private file on the destination filesystem.
+    // Persist only complete contents, and drop the temporary file on error.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 

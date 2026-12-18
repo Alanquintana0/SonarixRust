@@ -280,6 +280,29 @@ async fn test_http_server_range_art_and_static_allowlist() {
         .await
         .unwrap();
     assert_eq!(r_idx.status().as_u16(), 200);
+    let headers = r_idx.headers();
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["referrer-policy"], "same-origin");
+    assert!(headers["content-security-policy"].to_str().unwrap().contains("frame-ancestors 'self'"));
+
+    for (host, status) in [
+        (format!("localhost:{port}"), 200),
+        (format!("example.invalid:{port}"), 400),
+        ("127.0.0.1:0".to_owned(), 400),
+    ] {
+        let response = client.get(format!("http://127.0.0.1:{port}/"))
+            .header("Host", host).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), status);
+    }
+    #[cfg(unix)]
+    {
+        let outside = dir.path().join("outside.js");
+        fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(outside, dir.path().join("frontend/app.js")).unwrap();
+        let response = client.get(format!("http://127.0.0.1:{port}/app.js"))
+            .send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 404);
+    }
     let r_sec = client
         .get(format!("http://127.0.0.1:{port}/secret.txt"))
         .send()
