@@ -211,6 +211,7 @@ struct App {
     hidden_pos: RefCell<std::collections::HashMap<usize, (i32, i32)>>,
     mini_click: Cell<u32>,
     comments_feed: RefCell<Vec<String>>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     duck_check: Cell<bool>,
     search_queue: Cell<bool>,
     desktop: integration::Desktop,

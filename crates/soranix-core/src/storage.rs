@@ -139,8 +139,30 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> CoreResult<()> {
     // Persist only complete contents, and drop the temporary file on error.
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
-    tmp.persist(path).map_err(|err| err.error)?;
-    Ok(())
+    #[cfg(windows)]
+    {
+        let mut attempts = 0u32;
+        loop {
+            match tmp.persist(path) {
+                Ok(_) => return Ok(()),
+                Err(err)
+                    if err.error.kind() == std::io::ErrorKind::PermissionDenied
+                        && !path.is_dir()
+                        && attempts < 20 =>
+                {
+                    attempts += 1;
+                    tmp = err.file;
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(attempts) * 5));
+                }
+                Err(err) => return Err(err.error.into()),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        tmp.persist(path).map_err(|err| err.error)?;
+        Ok(())
+    }
 }
 
 pub trait SecretLocker: Send + Sync {

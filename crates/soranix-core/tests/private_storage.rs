@@ -1,4 +1,4 @@
-use soranix_core::storage::{detect_portable, write_private_file, AppPaths};
+use soranix_core::storage::{detect_portable, write_private_file};
 use std::fs;
 
 #[test]
@@ -24,6 +24,7 @@ fn private_writes_are_complete_and_cleanup_on_failure() {
 #[cfg(unix)]
 #[test]
 fn new_directories_and_private_files_are_owner_only() {
+    use soranix_core::storage::AppPaths;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::for_testing(dir.path().into(), dir.path().join("user"));
