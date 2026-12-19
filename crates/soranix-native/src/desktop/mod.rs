@@ -252,6 +252,7 @@ struct App {
     next: Table,
     media_serial: Cell<u64>,
     play_id: Cell<u64>,
+    play_retry: Cell<u8>,
     progress: RefCell<Option<glib::SourceId>>,
 }
 impl App {
@@ -417,6 +418,7 @@ impl App {
         self.update_timer()
     }
     fn play(self: &Rc<Self>) {
+        self.play_retry.set(0);
         if self.cfg.borrow().visual_auto {
             self.cycle_visual(2);
         }
@@ -785,6 +787,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         next: Table::new(false),
         media_serial: Cell::new(0),
         play_id: Cell::new(0),
+        play_retry: Cell::new(0),
         progress: RefCell::new(None),
     });
     for w in &app.windows {
@@ -809,9 +812,44 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             gst::MessageView::Eos(_) => a.advance(false, true),
-            gst::MessageView::Error(_) => {
-                a.stop();
-                a.status("Playback failed. Check your connection and installed codecs.")
+            gst::MessageView::Error(err) => {
+                eprintln!("GStreamer playback error: {}", err.error());
+                let retry_track = {
+                    let p = a.p.borrow();
+                    p.queue
+                        .current()
+                        .filter(|t| t.service == YT && a.play_retry.get() < 2)
+                        .cloned()
+                };
+                if let Some(mut track) = retry_track {
+                    let attempt = a.play_retry.get() + 1;
+                    a.play_retry.set(attempt);
+                    let _ = a.p.borrow_mut().a.set(State::Null);
+                    a.status("Retrying stream…");
+                    let id = a.play_id.get();
+                    let track_id = track.id.clone();
+                    let app = a.clone();
+                    a.services.task(
+                        async move { ytm::stream_fallback(&track_id, attempt).await },
+                        move |uri| {
+                            if app.play_id.get() != id {
+                                return;
+                            }
+                            if let Some(url) = uri {
+                                track.uri = url;
+                                app.start(track);
+                            } else {
+                                app.stop();
+                                app.status(
+                                    "Playback failed. Check your connection and installed codecs.",
+                                );
+                            }
+                        },
+                    );
+                } else {
+                    a.stop();
+                    a.status("Playback failed. Check your connection and installed codecs.")
+                }
             }
             gst::MessageView::Element(_) => {
                 if let Some(s) = msg.structure().filter(|s| s.name() == "spectrum") {

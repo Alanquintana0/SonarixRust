@@ -77,6 +77,9 @@ window#native.csd decoration,
 #native #card-sub {font:11px Arial,sans-serif;color:#afaec5;}
 #native #filters button {font:12px Arial,sans-serif;min-height:18px;background:HEADBG;color:LABEL;}
 #native #filters button#active {background:SELECTED;color:ACCENT;}
+#native #sp-chips {padding:2px 0 4px 0;}
+#native #sp-chips button {font:bold 12px Arial,sans-serif;min-height:22px;padding:1px 4px;}
+#native #sp-chips button#active {background:SELECTED;color:ACCENT;}
 #classic-popup {
  background:#d4d0c8; color:#090909; border:1px solid;
  border-color:#ffffff #373737 #373737 #ffffff;

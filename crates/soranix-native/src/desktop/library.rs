@@ -6,17 +6,30 @@ pub struct Library {
     pages: gtk::Stack,
     grid: gtk::FlowBox,
     shelves: RefCell<ytm::Shelves>,
+    nd_shelves: RefCell<Vec<(String, Vec<Track>, Option<String>)>>,
+    nd_shelf_idx: Cell<usize>,
+    nd_account: RefCell<Option<String>>,
+    playlist_heading: RefCell<Option<gtk::Label>>,
+    pub(super) sp_chips: gtk::Grid,
+    pub(super) sp_filter: RefCell<Option<&'static str>>,
+    pub(super) sp_account: RefCell<Option<String>>,
+    pub(super) sp_playlists: RefCell<Vec<Track>>,
+    pub(super) sp_albums: RefCell<Option<Vec<Track>>>,
+    pub(super) sp_artists: RefCell<Option<Vec<Track>>>,
+    pub(super) sp_shows: RefCell<Option<Vec<Track>>>,
+    cards_mode: Cell<bool>,
+    sort_desc: Cell<bool>,
     pub table: Table,
     pub status: gtk::Label,
-    heading: gtk::Label,
-    count: gtk::Label,
+    pub(super) heading: gtk::Label,
+    pub(super) count: gtk::Label,
     query: gtk::Entry,
     source: gtk::Button,
     left: gtk::Button,
     right: gtk::Button,
     sort: gtk::Button,
-    side: gtk::Box,
-    playlist_box: gtk::Box,
+    pub(super) side: gtk::Box,
+    pub(super) playlist_box: gtk::Box,
     playlist_version: Cell<u64>,
     pub all: RefCell<Vec<Track>>,
     pub rows: RefCell<Vec<Track>>,
@@ -25,8 +38,8 @@ pub struct Library {
     requested: RefCell<HashSet<usize>>,
     generation: Cell<u64>,
     sortby: Cell<usize>,
-    filter: RefCell<String>,
-    next: RefCell<Option<String>>,
+    pub(super) filter: RefCell<String>,
+    pub(super) next: RefCell<Option<String>>,
     history: RefCell<Vec<Vec<Track>>>,
 }
 fn label() -> gtk::Label {
@@ -38,11 +51,31 @@ fn label() -> gtk::Label {
 }
 impl Library {
     pub fn new() -> Self {
+        let sp_chips = gtk::Grid::new();
+        sp_chips.set_column_homogeneous(true);
+        sp_chips.set_row_homogeneous(true);
+        sp_chips.set_column_spacing(3);
+        sp_chips.set_row_spacing(3);
+        sp_chips.set_widget_name("sp-chips");
+        sp_chips.set_no_show_all(true);
         Self {
             tabs: gtk::Box::new(gtk::Orientation::Horizontal, 3),
             pages: gtk::Stack::new(),
             grid: gtk::FlowBox::new(),
             shelves: Default::default(),
+            nd_shelves: Default::default(),
+            nd_shelf_idx: Cell::new(0),
+            nd_account: Default::default(),
+            playlist_heading: Default::default(),
+            sp_chips,
+            sp_filter: Default::default(),
+            sp_account: Default::default(),
+            sp_playlists: Default::default(),
+            sp_albums: Default::default(),
+            sp_artists: Default::default(),
+            sp_shows: Default::default(),
+            cards_mode: Cell::new(false),
+            sort_desc: Cell::new(false),
             table: Table::new(true),
             playlist_box: gtk::Box::new(gtk::Orientation::Vertical, 0),
             playlist_version: Cell::new(0),
@@ -76,6 +109,7 @@ impl Library {
         id
     }
     pub(super) fn show(&self, rows: Vec<Track>, heading: &str) {
+        self.cards_mode.set(false);
         self.tabs.hide();
         self.pages.set_visible_child_name("rows");
         self.next.take();
@@ -185,7 +219,7 @@ impl App {
         let rows = l.rows.borrow();
         let Some(i) = range.into_iter().find(|&i| {
             rows.get(i)
-                .is_some_and(|t| matches!(t.service, 1 | YT) && !t.cover.is_empty())
+                .is_some_and(|t| matches!(t.service, 1 | YT | SP) && !t.cover.is_empty())
                 && l.requested.borrow_mut().insert(i)
         }) else {
             return;
@@ -299,14 +333,46 @@ impl App {
         });
         let a = self.clone();
         l.sort.connect_clicked(move |_| {
-            let i = (a.lib.sortby.get() + 1) % 4;
-            a.lib.sortby.set(i);
-            a.sort_rows()
+            let mut items: Actions = vec![];
+            for (idx, desc, label) in [
+                (0, false, "Title (A–Z)"),
+                (0, true, "Title (Z–A)"),
+                (1, false, "Artist (A–Z)"),
+                (1, true, "Artist (Z–A)"),
+                (2, false, "Album (A–Z)"),
+                (2, true, "Album (Z–A)"),
+                (3, false, "Time (Shortest)"),
+                (3, true, "Time (Longest)"),
+            ] {
+                let app = a.clone();
+                items.push((
+                    label.into(),
+                    Box::new(move || {
+                        app.lib.sortby.set(idx);
+                        app.lib.sort_desc.set(desc);
+                        app.sort_rows();
+                    }),
+                ));
+            }
+            menu(items);
         });
+        for (col, row, chip_label, chip_key) in [
+            (0, 0, "Playlists", "playlists"),
+            (1, 0, "Podcasts", "podcasts"),
+            (0, 1, "Albums", "albums"),
+            (1, 1, "Artists", "artists"),
+        ] {
+            let a = self.clone();
+            let b = button(chip_label, move || a.toggle_sp_chip(chip_key));
+            l.sp_chips.attach(&b, col, row, 1, 1);
+        }
+        let sidebar_wrap = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        sidebar_wrap.pack_start(&l.sp_chips, false, false, 0);
         let nav = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         nav.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         nav.add(&l.side);
-        put(f, &nav, 6, 110, side, 354);
+        sidebar_wrap.pack_start(&nav, true, true, 0);
+        put(f, &sidebar_wrap, 6, 110, side, 354);
         let a = self.clone();
         put(
             f,
@@ -415,27 +481,58 @@ impl App {
             let a = self.clone();
             c.set_clickable(true);
             c.connect_clicked(move |_| {
-                a.lib.sortby.set(i - 1);
+                let col = i - 1;
+                if a.lib.sortby.get() == col {
+                    a.lib.sort_desc.set(!a.lib.sort_desc.get());
+                } else {
+                    a.lib.sortby.set(col);
+                    a.lib.sort_desc.set(false);
+                }
                 a.sort_rows()
             });
         }
     }
-    fn sort_rows(&self) {
+    fn sort_rows(self: &Rc<Self>) {
         let i = self.lib.sortby.get();
+        let desc = self.lib.sort_desc.get();
         self.lib.sort.set_tooltip_text(Some(&format!(
-            "Sort: {} ▾",
-            ["Title", "Artist", "Album", "Time"][i]
+            "Sort: {} {}",
+            ["Title", "Artist", "Album", "Time"][i],
+            if desc { "▼" } else { "▲" }
         )));
-        let mut rows = self.lib.rows.borrow_mut();
-        rows.sort_by_cached_key(|t| match i {
-            0 => t.title.to_lowercase(),
-            1 => t.artist.to_lowercase(),
-            2 => t.album.to_lowercase(),
-            _ => format!("{:014}", t.dur),
-        });
+        let rows = {
+            let mut rows = self.lib.rows.borrow_mut();
+            rows.sort_by(|a, b| {
+                let ord = match i {
+                    0 => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                    1 => a.artist.to_lowercase().cmp(&b.artist.to_lowercase()),
+                    2 => a.album.to_lowercase().cmp(&b.album.to_lowercase()),
+                    _ => a.dur.cmp(&b.dur),
+                };
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+            rows.clone()
+        };
         self.lib.requested.borrow_mut().clear();
         self.lib.generation.set(self.lib.generation.get() + 1);
-        self.lib.table.fill(&rows)
+        if self.lib.cards_mode.get() {
+            let tabs_vis = self.lib.tabs.is_visible();
+            let heading = self.lib.heading.text().to_string();
+            let sub = self.lib.count.text().to_string();
+            let id = self.lib.request_id();
+            self.render_cards_grid(id, &rows);
+            self.lib.heading.set_text(&heading);
+            self.lib.count.set_text(&sub);
+            if tabs_vis {
+                self.lib.tabs.show_all();
+            }
+        } else {
+            self.lib.table.fill(&rows)
+        }
     }
     pub fn svc(&self) -> usize {
         self.p.borrow().service
@@ -459,8 +556,18 @@ impl App {
                     return;
                 }
                 let Ok(Value::Array(rows)) = result else {
+                    if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
+                        h.set_text("Playlists");
+                    }
                     return;
                 };
+                if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
+                    if rows.is_empty() {
+                        h.set_text("Playlists");
+                    } else {
+                        h.set_text(&format!("Playlists ({})", rows.len()));
+                    }
+                }
                 for row in rows.iter().take(50) {
                     let (Some(id), Some(name)) = (row["id"].as_str(), row["name"].as_str()) else {
                         continue;
@@ -485,6 +592,217 @@ impl App {
             },
         );
     }
+    fn load_nd_account(self: &Rc<Self>) {
+        let services = self.services.clone();
+        let a = self.clone();
+        self.services.task(
+            async move { services.dispatch(1, "account", vec![]).await },
+            move |result| {
+                if a.svc() != 1 {
+                    return;
+                }
+                let handle = result
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(String::from))
+                    .filter(|s| !s.is_empty());
+                let changed = *a.lib.nd_account.borrow() != handle;
+                a.lib.nd_account.replace(handle.clone());
+                if changed {
+                    for w in a.lib.side.children() {
+                        if let Ok(b) = w.downcast::<gtk::Button>() {
+                            let label = b.label().unwrap_or_default();
+                            if label.starts_with("Log out") || label == "Connect to your server" {
+                                if let Some(h) = &handle {
+                                    b.set_label(&format!("Log out {h}"));
+                                } else {
+                                    b.set_label("Connect to your server");
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        );
+    }
+    pub(super) fn render_sp_sidebar(self: &Rc<Self>) {
+        let l = &self.lib;
+        for child in l.side.children() {
+            l.side.remove(&child);
+        }
+        for child in l.playlist_box.children() {
+            l.playlist_box.remove(&child);
+        }
+        l.playlist_heading.take();
+        let active_chip = *l.sp_filter.borrow();
+        for w in l.sp_chips.children() {
+            if let Ok(b) = w.downcast::<gtk::Button>() {
+                let lbl = b.label().unwrap_or_default();
+                let is_on = matches!(
+                    (active_chip, lbl.as_str()),
+                    (Some("playlists"), "Playlists")
+                        | (Some("podcasts"), "Podcasts")
+                        | (Some("albums"), "Albums")
+                        | (Some("artists"), "Artists")
+                );
+                b.set_widget_name(if is_on { "active" } else { "chip" });
+            }
+        }
+        let add_header = |text: &str| -> gtk::Label {
+            let h = gtk::Label::new(Some(text));
+            h.set_xalign(0.);
+            h.set_margin_start(6);
+            h.set_margin_top(6);
+            h.set_widget_name("status");
+            l.side.pack_start(&h, false, false, 0);
+            h
+        };
+        let add_item = |label_text: String, cb: Box<dyn Fn()>| -> gtk::Button {
+            let b = plain_button(&label_text, cb);
+            let app = self.clone();
+            b.connect_clicked(move |btn| app.mark_active(btn));
+            b.set_halign(gtk::Align::Fill);
+            if let Some(lb) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                lb.set_xalign(0.);
+                lb.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                lb.set_max_width_chars(1);
+            }
+            l.side.pack_start(&b, false, false, 0);
+            b
+        };
+        if let Some(chip) = active_chip {
+            match chip {
+                "playlists" => {
+                    let pls = l.sp_playlists.borrow().clone();
+                    let head = if pls.is_empty() {
+                        "Playlists".into()
+                    } else {
+                        format!("Playlists ({})", pls.len())
+                    };
+                    add_header(&head);
+                    if pls.is_empty() {
+                        add_header("No playlists yet");
+                    } else {
+                        for p in pls {
+                            let app = self.clone();
+                            add_item(p.title.clone(), Box::new(move || app.spotify_browse(&p)));
+                        }
+                    }
+                }
+                "albums" => match l.sp_albums.borrow().clone() {
+                    None => {
+                        add_header("Saved albums");
+                        add_header("Loading…");
+                    }
+                    Some(items) => {
+                        add_header(&format!("Saved albums ({})", items.len()));
+                        for al in items {
+                            let app = self.clone();
+                            add_item(al.title.clone(), Box::new(move || app.spotify_browse(&al)));
+                        }
+                    }
+                },
+                "artists" => match l.sp_artists.borrow().clone() {
+                    None => {
+                        add_header("Artists you follow");
+                        add_header("Loading…");
+                    }
+                    Some(items) => {
+                        add_header(&format!("Artists you follow ({})", items.len()));
+                        for ar in items {
+                            let app = self.clone();
+                            add_item(ar.title.clone(), Box::new(move || app.spotify_browse(&ar)));
+                        }
+                    }
+                },
+                "podcasts" => match l.sp_shows.borrow().clone() {
+                    None => {
+                        add_header("Your podcasts");
+                        add_header("Loading…");
+                    }
+                    Some(items) => {
+                        add_header(&format!("Your podcasts ({})", items.len()));
+                        for sh in items {
+                            let app = self.clone();
+                            add_item(sh.title.clone(), Box::new(move || app.spotify_browse(&sh)));
+                        }
+                    }
+                },
+                _ => {}
+            }
+            l.side.show_all();
+            return;
+        }
+        add_header("Find music");
+        for entry in ["Search Spotify", "Discover new music", "Discover podcasts"] {
+            let app = self.clone();
+            add_item(entry.into(), Box::new(move || app.browse(entry)));
+        }
+        add_header("Your library");
+        for entry in [
+            "Liked Songs",
+            "Recently Played",
+            "Your Top Songs",
+            "Your Top Artists",
+            "Saved Albums",
+        ] {
+            let app = self.clone();
+            let b = add_item(entry.into(), Box::new(move || app.browse(entry)));
+            if entry == "Liked Songs" {
+                b.set_widget_name("active");
+            }
+        }
+        let pls = l.sp_playlists.borrow().clone();
+        let pl_title = if pls.is_empty() {
+            "Playlists".into()
+        } else {
+            format!("Playlists ({})", pls.len())
+        };
+        let h = add_header(&pl_title);
+        l.playlist_heading.replace(Some(h));
+        for p in pls.iter().take(50) {
+            let item = p.clone();
+            let app = self.clone();
+            let b = plain_button(&p.title, move || app.spotify_browse(&item));
+            b.set_margin_start(15);
+            if let Some(lb) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                lb.set_xalign(0.);
+                lb.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                lb.set_max_width_chars(1);
+            }
+            let app = self.clone();
+            b.connect_clicked(move |btn| app.mark_active(btn));
+            l.playlist_box.pack_start(&b, false, false, 0);
+        }
+        l.side.pack_start(&l.playlist_box, false, false, 0);
+        add_header("Account");
+        if let Some(name) = l.sp_account.borrow().clone() {
+            let app = self.clone();
+            add_item(
+                format!("Log out ({name})"),
+                Box::new(move || app.browse("Disconnect")),
+            );
+        } else {
+            let app = self.clone();
+            add_item("Connect…".into(), Box::new(move || app.browse("Connect…")));
+        }
+        for entry in ["Open track link…", "Open player", "Skins", "Settings"] {
+            let app = self.clone();
+            add_item(entry.into(), Box::new(move || app.browse(entry)));
+        }
+        l.side.show_all();
+    }
+    fn toggle_sp_chip(self: &Rc<Self>, chip: &'static str) {
+        let next = if *self.lib.sp_filter.borrow() == Some(chip) {
+            None
+        } else {
+            Some(chip)
+        };
+        self.lib.sp_filter.replace(next);
+        if let Some(c) = next {
+            self.spotify_load_chip(c);
+        }
+        self.render_sp_sidebar();
+    }
     fn mark_active(&self, button: &gtk::Button) {
         for w in self
             .lib
@@ -504,6 +822,7 @@ impl App {
         self.p.borrow_mut().service = svc;
         self.sync_now();
         let l = &self.lib;
+        l.playlist_heading.take();
         l.history.borrow_mut().clear();
         l.next.take();
         l.query.set_text("");
@@ -534,6 +853,18 @@ impl App {
         l.sort
             .set_tooltip_text(Some("Sort by title, artist, album or time"));
         l.sortby.set(0);
+        l.sort_desc.set(false);
+        if svc == SP {
+            l.sp_chips.set_no_show_all(false);
+            l.sp_chips.show_all();
+            l.sp_chips.set_no_show_all(true);
+            self.render_sp_sidebar();
+            self.theme();
+            self.reload();
+            return;
+        } else {
+            l.sp_chips.hide();
+        }
         for child in l.side.children() {
             l.side.remove(&child)
         }
@@ -571,6 +902,7 @@ impl App {
                 "Starred artists",
                 "Playlists",
                 "Account",
+                "Log out",
             ];
         }
         if svc == 2 {
@@ -582,7 +914,7 @@ impl App {
         if svc == 3 {
             entries.retain(|e| *e != "Playlists")
         }
-        if svc != 0 && ![3, 4].contains(&svc) {
+        if svc != 0 && svc != 1 && ![3, 4].contains(&svc) {
             entries.push("Sign out")
         }
         if svc == YT {
@@ -598,18 +930,8 @@ impl App {
                 "Skins",
                 "Settings",
             ];
-        } else if svc == SP {
-            entries = vec![
-                "Find music",
-                "Search catalog",
-                "Open track link…",
-                "Open player",
-                "Search in player",
-            ];
-            if svc == SP {
-                entries.extend(["Your library", "Liked Songs"]);
-            }
-            entries.extend(["Account", "Connect…", "Disconnect", "Skins", "Settings"]);
+        } else if svc == 1 {
+            entries.extend(["Skins", "Settings"]);
         } else {
             entries.extend(["Open stream", "Skins", "Settings"]);
         }
@@ -622,17 +944,38 @@ impl App {
                     | "Find music"
                     | "Your library"
                     | "Account"
-            ) {
+            ) || (svc == 1 && entry == "Playlists")
+            {
                 let h = gtk::Label::new(Some(entry));
                 h.set_xalign(0.);
                 h.set_margin_start(6);
                 h.set_margin_top(6);
                 h.set_widget_name("status");
                 l.side.pack_start(&h, false, false, 0);
+                if svc == 1 && entry == "Playlists" {
+                    l.playlist_heading.replace(Some(h));
+                    l.side.pack_start(&l.playlist_box, false, false, 0);
+                }
                 continue;
             }
             let a = self.clone();
-            let b = plain_button(entry, move || a.browse(entry));
+            let b = if svc == 1 && entry == "Log out" {
+                let handle = l.nd_account.borrow().clone();
+                let label = if let Some(h) = &handle {
+                    format!("Log out {h}")
+                } else {
+                    "Connect to your server".into()
+                };
+                plain_button(&label, move || {
+                    if a.lib.nd_account.borrow().is_some() {
+                        a.browse("Sign out");
+                    } else {
+                        a.login();
+                    }
+                })
+            } else {
+                plain_button(entry, move || a.browse(entry))
+            };
             if matches!(entry, "All songs" | "Home" | "Discover new music") {
                 b.set_widget_name("active")
             }
@@ -641,11 +984,10 @@ impl App {
             b.set_halign(gtk::Align::Fill);
             if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
                 label.set_xalign(0.);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_max_width_chars(1);
             }
             l.side.pack_start(&b, false, false, 0);
-            if svc == 1 && entry == "Playlists" {
-                l.side.pack_start(&l.playlist_box, false, false, 0);
-            }
         }
         if svc == 0 && l.all.borrow().is_empty() {
             self.lib.show(vec![], "All songs");
@@ -656,25 +998,29 @@ impl App {
     }
     pub(super) fn browse(self: &Rc<Self>, name: &'static str) {
         match name {
-            "Search YouTube Music" | "Search Navidrome" => {
+            "Search YouTube Music" | "Search Navidrome" | "Search Spotify" | "Search catalog" => {
                 self.lib.query.grab_focus();
                 self.lib.query.select_region(0, -1);
             }
             "Discover new music" if self.svc() == YT => self.yt_discover(),
+            "Discover new music" if self.svc() == 1 => self.nd_discover(),
+            "Discover new music" if self.svc() == SP => self.spotify_discover(),
             "Discover new music" => self.remote("home", vec![], name, false),
+            "Discover podcasts" if self.svc() == SP => self.spotify_discover_podcasts("podcast"),
             "Starred songs" => self.remote("liked", vec![], name, false),
             "Starred albums" | "Starred artists" => self.remote("starredMore", vec![], name, false),
-            "Search catalog" => {
-                self.lib.query.grab_focus();
-                self.lib.query.select_region(0, -1);
-            }
             "Open track link…" => self.prompt_link(),
             "Connect…" => self.connect_catalog(),
             "Disconnect" => {
                 self.disconnect_catalog();
+                self.render_sp_sidebar();
                 self.reload();
             }
-            "Liked Songs" => self.catalog_search(String::new(), true),
+            "Liked Songs" => self.spotify_liked(None),
+            "Recently Played" => self.spotify_recent(),
+            "Your Top Songs" => self.spotify_top(false, "medium_term"),
+            "Your Top Artists" => self.spotify_top(true, "medium_term"),
+            "Saved Albums" => self.spotify_saved_albums(None),
             "Open player" | "Search in player" => {
                 let spotify = self.svc() == SP;
                 let mut url = url::Url::parse(if spotify {
@@ -797,13 +1143,22 @@ impl App {
             self.yt_discover();
             return;
         }
+        if self.svc() == 1 {
+            self.nd_discover();
+            return;
+        }
         if self.svc() == SP {
-            self.lib.request_id();
-            self.lib.show(vec![], NAMES[self.svc()]);
-            self.lib
-                .count
-                .set_text("Playback opens in an external player");
-            self.status("Paste a track link or connect for catalog search");
+            if self.spotify_connected() {
+                self.spotify_bootstrap();
+                self.spotify_liked(None);
+            } else {
+                self.lib.request_id();
+                self.lib.show(vec![], NAMES[self.svc()]);
+                self.lib
+                    .count
+                    .set_text("Connect to browse your Spotify library");
+                self.status("Paste a track link or click Connect… to sign in");
+            }
             return;
         }
         if self.svc() != 0 {
@@ -841,6 +1196,17 @@ impl App {
             return;
         }
         if matches!(self.svc(), SP | YT) {
+            if more && self.svc() == SP {
+                let heading = self.lib.heading.text().to_string();
+                let next = self.lib.next.take();
+                if heading == "Liked Songs" {
+                    self.spotify_liked(next);
+                    return;
+                } else if heading == "Saved Albums" {
+                    self.spotify_saved_albums(next);
+                    return;
+                }
+            }
             if q.is_empty() {
                 self.reload()
             } else if q.contains("://") || q.starts_with("spotify:") {
@@ -854,7 +1220,20 @@ impl App {
                     };
                     self.yt_find(q, k, more)
                 } else {
-                    self.catalog_search(q, false)
+                    let saved_filter = self.lib.filter.borrow().clone();
+                    let tab = match if more {
+                        saved_filter.as_str()
+                    } else {
+                        filter
+                    } {
+                        "album" | "albums" => "album",
+                        "artist" | "artists" => "artist",
+                        "playlist" | "playlists" => "playlist",
+                        "show" | "podcasts" => "show",
+                        _ => "track",
+                    };
+                    let next = if more { self.lib.next.take() } else { None };
+                    self.spotify_search(q, tab, next)
                 }
             }
             return;
@@ -882,8 +1261,42 @@ impl App {
                 },
             );
             self.sort_rows()
+        } else if more
+            && self.svc() == 1
+            && self
+                .lib
+                .next
+                .borrow()
+                .as_deref()
+                .is_some_and(|s| s.starts_with("shelf:"))
+        {
+            if let Some(shelf_id) = self
+                .lib
+                .next
+                .take()
+                .and_then(|s| s.strip_prefix("shelf:").map(String::from))
+            {
+                self.nd_load_more_shelf(shelf_id);
+            }
         } else if q.is_empty() {
             self.reload()
+        } else if self.svc() == 1 {
+            if !more {
+                self.lib.filter.replace(filter.to_string());
+            }
+            let next = if more { self.lib.next.take() } else { None };
+            let filter = self.lib.filter.borrow().clone();
+            let heading = format!("Search: {q}");
+            if let Some(shelf_id) = next.as_deref().and_then(|s| s.strip_prefix("shelf:")) {
+                self.nd_load_more_shelf(shelf_id.to_owned());
+                return;
+            }
+            self.remote(
+                "findPage",
+                vec![json!(q), json!(filter), json!(next)],
+                &heading,
+                more,
+            )
         } else {
             if !more {
                 self.lib.filter.replace(filter.to_string());
@@ -946,14 +1359,41 @@ impl App {
                             a.load_playlists();
                         }
                         let count = rows.len();
-                        a.lib.show(rows, &name);
+                        let nd_cards = svc == 1
+                            && (op == "starredMore"
+                                || (op == "findPage"
+                                    && matches!(
+                                        a.lib.filter.borrow().as_str(),
+                                        "albums" | "artists"
+                                    )));
+                        if nd_cards {
+                            a.show_cards(rows, &name, "Navidrome");
+                        } else {
+                            a.lib.show(rows, &name);
+                        }
                         a.lib.next.replace(v["next"].as_str().map(String::from));
+                        if svc == 1 && op == "findPage" {
+                            let active = a.lib.filter.borrow().clone();
+                            let active_idx = match active.as_str() {
+                                "albums" => 1,
+                                "artists" => 2,
+                                _ => 0,
+                            };
+                            a.nd_search_tabs(active_idx);
+                        }
                         if svc == 1 && op != "logout" {
                             a.lib.count.set_text("Navidrome");
                             a.status(&format!("{count} items"));
                         }
                         if op == "logout" {
+                            a.lib.nd_account.take();
                             a.clear_playlists();
+                            if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
+                                h.set_text("Playlists");
+                            }
+                            if svc == 1 {
+                                a.service(1);
+                            }
                             a.status("Signed out")
                         }
                     }
@@ -993,6 +1433,10 @@ impl App {
                 .push(self.lib.rows.borrow().clone());
             if t.service == YT {
                 self.yt_browse(t);
+                return;
+            }
+            if t.service == SP {
+                self.spotify_browse(t);
                 return;
             }
             if t.service == 0 {
@@ -1099,6 +1543,58 @@ impl App {
                     }
                 }),
             ))
+        }
+        if self.svc() == 1 {
+            let sel = self.lib.selected();
+            if let Some(item) = sel
+                .first()
+                .filter(|t| matches!(t.kind.as_str(), "album" | "artist"))
+                .cloned()
+            {
+                for on in [true, false] {
+                    let a = self.clone();
+                    let kind = item.kind.clone();
+                    let id = item.id.clone();
+                    let title = item.title.clone();
+                    items.push((
+                        if on {
+                            "Star on Navidrome"
+                        } else {
+                            "Unstar on Navidrome"
+                        }
+                        .into(),
+                        Box::new(move || {
+                            let services = a.services.clone();
+                            let app = a.clone();
+                            let k = kind.clone();
+                            let i = id.clone();
+                            let t = title.clone();
+                            a.services.task(
+                                async move {
+                                    services
+                                        .dispatch(1, "starItem", vec![json!(k), json!(i), json!(on)])
+                                        .await
+                                },
+                                move |res| match res {
+                                    Ok(_) => {
+                                        app.status(&format!(
+                                            "{}: {t}",
+                                            if on { "Starred" } else { "Unstarred" }
+                                        ));
+                                        let h = app.lib.heading.text().to_string();
+                                        if h == "Starred albums" {
+                                            app.browse("Starred albums");
+                                        } else if h == "Starred artists" {
+                                            app.browse("Starred artists");
+                                        }
+                                    }
+                                    Err(_) => app.status("Could not update Navidrome star state"),
+                                },
+                            );
+                        }),
+                    ));
+                }
+            }
         }
         if matches!(self.svc(), 1 | 2 | 5) {
             let a = self.clone();
@@ -1336,27 +1832,211 @@ fn group(t: &Track, name: &str) -> String {
 }
 
 impl App {
-    fn yt_tabs(self: &Rc<Self>, labels: Vec<String>, active: usize, discover: bool) {
+    pub(super) fn show_tabs(
+        self: &Rc<Self>,
+        labels: Vec<String>,
+        active: usize,
+        on_click: impl Fn(usize) + 'static,
+    ) {
         let l = &self.lib;
         for child in l.tabs.children() {
             l.tabs.remove(&child);
         }
+        let cb = Rc::new(on_click);
         for (i, name) in labels.iter().enumerate() {
-            let a = self.clone();
-            let b = button(name, move || {
-                if discover {
-                    a.show_shelf(i)
-                } else {
-                    let q = a.lib.query.text().to_string();
-                    a.yt_find(q, i, false)
-                }
-            });
+            let cb = cb.clone();
+            let b = button(name, move || cb(i));
             if i == active {
                 b.set_widget_name("active");
             }
             l.tabs.pack_start(&b, false, false, 0);
         }
         l.tabs.show_all();
+    }
+    fn nd_search_tabs(self: &Rc<Self>, active: usize) {
+        let a = self.clone();
+        self.show_tabs(
+            vec!["Songs".into(), "Albums".into(), "Artists".into()],
+            active,
+            move |i| {
+                let filter = ["all", "albums", "artists"][i];
+                a.search(filter, false);
+            },
+        );
+    }
+    fn nd_discover(self: &Rc<Self>) {
+        let id = self.lib.request_id();
+        self.lib.show(vec![], "Discover new music");
+        self.lib.count.set_text("Navidrome");
+        self.status("Loading Navidrome…");
+        self.lib.nd_shelves.borrow_mut().clear();
+        self.load_playlists();
+        self.load_nd_account();
+        let services = self.services.clone();
+        let a = self.clone();
+        self.services.task(
+            async move { services.dispatch(1, "home", vec![]).await },
+            move |result| {
+                if !a.lib.is_current(id) || a.svc() != 1 {
+                    return;
+                }
+                match result {
+                    Ok(Value::Array(list)) => {
+                        let parsed: Vec<(String, Vec<Track>, Option<String>)> = list
+                            .iter()
+                            .filter_map(|s| {
+                                let title = s["title"].as_str()?.to_owned();
+                                let items = services::items(1, &s["items"]);
+                                let more = s
+                                    .pointer("/more/id")
+                                    .and_then(Value::as_str)
+                                    .map(String::from);
+                                (!items.is_empty()).then_some((title, items, more))
+                            })
+                            .collect();
+                        if parsed.is_empty() {
+                            a.lib.show(vec![], "Discover new music");
+                            a.status("No items available");
+                            return;
+                        }
+                        a.lib.nd_shelves.replace(parsed);
+                        a.show_nd_shelf(0);
+                    }
+                    Err(soranix_core::error::CoreError::Auth(_)) => {
+                        a.status("Connect to your Navidrome server first.");
+                    }
+                    Err(_) => {
+                        a.status("Unable to load. Check the server, credentials and network.");
+                    }
+                    _ => a.status("Unable to load Discover."),
+                }
+            },
+        );
+    }
+    fn show_nd_shelf(self: &Rc<Self>, index: usize) {
+        let shelves = self.lib.nd_shelves.borrow().clone();
+        let Some((_, rows, more_id)) = shelves.get(index).cloned() else {
+            return;
+        };
+        self.lib.nd_shelf_idx.set(index);
+        self.show_cards(rows, "Discover new music", "Navidrome");
+        if let Some(m) = more_id {
+            self.lib.next.replace(Some(format!("shelf:{m}")));
+        }
+        let a = self.clone();
+        self.show_tabs(
+            shelves.into_iter().map(|(t, _, _)| t).collect(),
+            index,
+            move |i| a.show_nd_shelf(i),
+        );
+    }
+    fn nd_load_more_shelf(self: &Rc<Self>, more_id: String) {
+        let idx = self.lib.nd_shelf_idx.get();
+        let services = self.services.clone();
+        let a = self.clone();
+        let id = self.lib.request_id();
+        self.status("Loading more…");
+        self.services.task(
+            async move {
+                services
+                    .dispatch(1, "shelfMore", vec![json!(more_id)])
+                    .await
+            },
+            move |res| {
+                if !a.lib.is_current(id) || a.svc() != 1 {
+                    return;
+                }
+                if let Ok(v) = res {
+                    let extra = services::items(1, &v);
+                    if !extra.is_empty() {
+                        let mut shelves = a.lib.nd_shelves.borrow_mut();
+                        if let Some((_, items, _)) = shelves.get_mut(idx) {
+                            let seen: HashSet<String> =
+                                items.iter().map(|t| t.id.clone()).collect();
+                            items.extend(extra.into_iter().filter(|t| !seen.contains(&t.id)));
+                        }
+                    }
+                    a.show_nd_shelf(idx);
+                } else {
+                    a.status("Could not load more items");
+                }
+            },
+        );
+    }
+    pub(super) fn show_cards(self: &Rc<Self>, rows: Vec<Track>, heading: &str, sub: &str) {
+        let l = &self.lib;
+        let id = l.request_id();
+        l.show(rows.clone(), heading);
+        l.cards_mode.set(true);
+        l.count.set_text(sub);
+        self.status(&format!(
+            "{} {}",
+            rows.len(),
+            if rows.len() == 1 { "item" } else { "items" }
+        ));
+        self.render_cards_grid(id, &rows);
+    }
+    fn render_cards_grid(self: &Rc<Self>, id: usize, rows: &[Track]) {
+        let l = &self.lib;
+        for child in l.grid.children() {
+            l.grid.remove(&child);
+        }
+        let mut covers = vec![];
+        for (i, t) in rows.iter().enumerate() {
+            let a = self.clone();
+            let b = gtk::Button::new();
+            b.connect_clicked(move |_| {
+                a.lib.table.select(i);
+                a.use_rows(false)
+            });
+            let a = self.clone();
+            b.connect_button_press_event(move |_, e| {
+                if e.button() == 3 {
+                    a.lib.table.select(i);
+                    a.more();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            b.set_widget_name("card");
+            b.set_tooltip_text(Some(&t.label()));
+            let box_ = gtk::Box::new(gtk::Orientation::Vertical, 3);
+            let art = gtk::Image::new();
+            art.set_size_request(142, 142);
+            box_.add(&art);
+            let sub_text = if !t.artist.is_empty() {
+                &t.artist
+            } else {
+                &t.album
+            };
+            for (value, name) in [(&t.title, "card-title"), (sub_text, "card-sub")] {
+                let lb = label();
+                lb.set_widget_name(name);
+                lb.set_size_request(142, 16);
+                lb.set_text(value);
+                box_.add(&lb);
+            }
+            b.add(&box_);
+            l.grid.insert(&b, -1);
+            if !t.cover.is_empty() {
+                covers.push((art.downgrade(), t.clone()));
+            }
+        }
+        l.grid.show_all();
+        l.pages.set_visible_child_name("covers");
+        covers.reverse();
+        self.load_cards(id, covers);
+    }
+    fn yt_tabs(self: &Rc<Self>, labels: Vec<String>, active: usize, discover: bool) {
+        let a = self.clone();
+        self.show_tabs(labels, active, move |i| {
+            if discover {
+                a.show_shelf(i)
+            } else {
+                let q = a.lib.query.text().to_string();
+                a.yt_find(q, i, false)
+            }
+        });
     }
     fn yt_discover(self: &Rc<Self>) {
         let id = self.lib.request_id();
@@ -1378,50 +2058,12 @@ impl App {
         });
     }
     fn show_shelf(self: &Rc<Self>, index: usize) {
-        let l = &self.lib;
-        let shelves = l.shelves.borrow();
+        let shelves = self.lib.shelves.borrow().clone();
         let Some((_, rows)) = shelves.get(index) else {
             return;
         };
-        let id = l.request_id();
-        l.show(rows.clone(), "Discover new music");
-        l.count.set_text("YouTube Music");
-        self.status(&format!("{} items", rows.len()));
+        self.show_cards(rows.clone(), "Discover new music", "YouTube Music");
         self.yt_tabs(shelves.iter().map(|s| s.0.clone()).collect(), index, true);
-        for child in l.grid.children() {
-            l.grid.remove(&child);
-        }
-        let mut covers = vec![];
-        for (i, t) in rows.iter().enumerate() {
-            let a = self.clone();
-            let b = gtk::Button::new();
-            b.connect_clicked(move |_| {
-                a.lib.table.select(i);
-                a.use_rows(false)
-            });
-            b.set_widget_name("card");
-            b.set_tooltip_text(Some(&t.label()));
-            let box_ = gtk::Box::new(gtk::Orientation::Vertical, 3);
-            let art = gtk::Image::new();
-            art.set_size_request(142, 142);
-            box_.add(&art);
-            for (value, name) in [(&t.title, "card-title"), (&t.artist, "card-sub")] {
-                let lb = label();
-                lb.set_widget_name(name);
-                lb.set_size_request(142, 16);
-                lb.set_text(value);
-                box_.add(&lb);
-            }
-            b.add(&box_);
-            l.grid.insert(&b, -1);
-            if !t.cover.is_empty() {
-                covers.push((art.downgrade(), t.clone()));
-            }
-        }
-        l.grid.show_all();
-        l.pages.set_visible_child_name("covers");
-        covers.reverse();
-        self.load_cards(id, covers);
     }
     fn load_cards(self: &Rc<Self>, id: usize, mut todo: Vec<(glib::WeakRef<gtk::Image>, Track)>) {
         if !self.lib.is_current(id) {

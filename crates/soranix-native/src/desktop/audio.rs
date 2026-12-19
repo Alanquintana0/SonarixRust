@@ -12,6 +12,17 @@ impl Audio {
     pub fn new(test: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let player = gst::ElementFactory::make("playbin").build()?;
         player.set_property_from_str("flags", "audio+soft-volume+buffering");
+        player.connect("source-setup", false, |values| {
+            if let Ok(src) = values[1].get::<gst::Element>() {
+                if src.find_property("user-agent").is_some() {
+                    src.set_property(
+                        "user-agent",
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    );
+                }
+            }
+            None
+        });
         if test {
             let sink = gst::ElementFactory::make("fakesink")
                 .property("sync", true)

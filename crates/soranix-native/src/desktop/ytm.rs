@@ -347,10 +347,61 @@ fn audio_url(s: &str) -> Option<Url> {
         && url.password().is_none())
     .then_some(url)
 }
+const STREAM_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn compatible_audio_mime(mime: &str) -> bool {
+    let m = mime.to_ascii_lowercase();
+    if !m.starts_with("audio/") {
+        return false;
+    }
+    if ["ec-3", "ac-3", "iamf", "dtsc", "flac", "drc"]
+        .iter()
+        .any(|bad| m.contains(bad))
+    {
+        return false;
+    }
+    if m.starts_with("audio/mp4") {
+        return m.contains("mp4a");
+    }
+    if m.starts_with("audio/webm") {
+        return m.contains("opus") || m.contains("vorbis");
+    }
+    false
+}
+
+async fn probe_stream(url: &Url) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(resp) = client
+        .get(url.clone())
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .header(reqwest::header::USER_AGENT, STREAM_USER_AGENT)
+        .send()
+        .await
+    else {
+        return false;
+    };
+    matches!(resp.status().as_u16(), 200 | 206)
+}
+
+fn is_drc(format: &Value) -> bool {
+    let mime = format["mimeType"].as_str().unwrap_or("");
+    let track_id = format
+        .pointer("/audioTrack/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    mime.to_ascii_lowercase().contains("drc") || track_id.to_ascii_lowercase().contains("drc")
+}
+
 pub async fn stream(id: &str) -> Option<Url> {
     let track = catalog::track(YT, id)?;
     if let Ok(v) = api("player", json!({"videoId":id})).await {
-        if let Some(url) = v
+        let mut formats: Vec<&Value> = v
             .pointer("/streamingData/adaptiveFormats")
             .and_then(Value::as_array)
             .into_iter()
@@ -358,15 +409,37 @@ pub async fn stream(id: &str) -> Option<Url> {
             .filter(|f| {
                 f["mimeType"]
                     .as_str()
-                    .is_some_and(|m| m.starts_with("audio/"))
+                    .is_some_and(compatible_audio_mime)
+                    && f["url"].as_str().and_then(audio_url).is_some()
             })
-            .filter_map(|f| audio_url(f["url"].as_str()?))
-            .next()
-        {
-            return Some(url);
+            .collect();
+        if formats.iter().any(|f| !is_drc(f)) {
+            formats.retain(|f| !is_drc(f));
+        }
+        formats.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));
+        for f in formats.into_iter().take(2) {
+            if let Some(url) = f["url"].as_str().and_then(audio_url) {
+                if probe_stream(&url).await {
+                    return Some(url);
+                }
+            }
         }
     }
-    resolve_format(&track, "bestaudio[protocol=https]").await
+    resolve_format(
+        &track,
+        "bestaudio[protocol=https][acodec^=mp4a]/bestaudio[protocol=https][acodec=opus]/bestaudio[protocol=https]",
+    )
+    .await
+}
+
+pub async fn stream_fallback(id: &str, attempt: u8) -> Option<Url> {
+    let track = catalog::track(YT, id)?;
+    let format = if attempt <= 1 {
+        "bestaudio[protocol=https][ext=m4a]/bestaudio[protocol=https][acodec^=mp4a]/bestaudio[protocol=https]"
+    } else {
+        "bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https]"
+    };
+    resolve_format(&track, format).await
 }
 pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
     let track = catalog::track(YT, &track.id)?;
@@ -438,6 +511,14 @@ mod tests {
         );
         assert_eq!(song.artist, "Korn");
         assert!(!is_stat("21 Savage"));
+    }
+    #[test]
+    fn compatible_audio_codecs() {
+        assert!(compatible_audio_mime(r#"audio/mp4; codecs="mp4a.40.2""#));
+        assert!(compatible_audio_mime(r#"audio/webm; codecs="opus""#));
+        assert!(!compatible_audio_mime(r#"audio/mp4; codecs="ec-3""#));
+        assert!(!compatible_audio_mime(r#"audio/mp4; codecs="ac-3""#));
+        assert!(!compatible_audio_mime(r#"audio/mp4; codecs="iamf""#));
     }
     #[test]
     fn parse_catalog() {
