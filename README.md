@@ -26,6 +26,10 @@ Arrastra el triángulo inferior derecho para ajustar la biblioteca, la lista de 
 
 En el reproductor principal, el título largo se desplaza automáticamente. Pulsa el reloj para alternar entre el tiempo transcurrido y el restante. Un clic en el analizador cambia entre barras, osciloscopio y pantalla apagada. El doble clic muestra u oculta el visualizador grande. El botón derecho permite elegir el modo directamente.
 
+Los controles verticales **O A I D V** abren los ajustes, alternan la opción de mantener las ventanas encima, muestran la información de la canción, cambian entre tamaño normal y doble y abren el menú del analizador.
+
+Por defecto, **X** mantiene la reproducción en segundo plano. En la bandeja del sistema, selecciona **Show Soranix** para recuperar las ventanas o **Exit** para cerrar la aplicación. Sin una bandeja disponible, el reproductor queda minimizado en la barra de tareas. Desactiva **Settings → Close to tray** para que la X cierre la aplicación.
+
 Al minimizar la ventana principal también se minimizan los paneles visibles. Al restaurarla, los paneles que habías cerrado siguen cerrados. En X11, cada panel conserva su posición al volver a abrirlo.
 
 En **Now Playing**, **Cover art** y **Video** se excluyen mutuamente. El vídeo está disponible para pistas compatibles de YouTube Music y utiliza un flujo independiente de hasta 480p. Requiere yt-dlp y un decodificador de vídeo de GStreamer. Al desactivar **Lyrics**, la imagen ocupa el espacio disponible. Al apagar la portada y el vídeo, las letras se expanden.

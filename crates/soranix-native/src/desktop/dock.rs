@@ -145,7 +145,11 @@ impl App {
             }
             height
         } else {
-            let fixed = win.child().unwrap().downcast::<gtk::Fixed>().unwrap();
+            let fixed = if i == 6 {
+                self.panels.borrow()[&6].fixed.clone()
+            } else {
+                win.child().unwrap().downcast::<gtk::Fixed>().unwrap()
+            };
             let widgets: Vec<_> = fixed
                 .children()
                 .into_iter()

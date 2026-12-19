@@ -313,17 +313,22 @@ impl App {
         menu(items)
     }
     pub fn song_layout(self: &Rc<Self>, f: &gtk::Fixed) {
+        f.set_widget_name("now-panel");
         self.build_now(f);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         self.lyrics_text.set_line_wrap(true);
+        self.lyrics_text
+            .set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        self.lyrics_text.set_max_width_chars(1);
         self.lyrics_text.set_selectable(true);
         self.lyrics_text.set_justify(gtk::Justification::Center);
         self.lyrics_text.set_widget_name("lyrics");
-        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_policy(gtk::PolicyType::External, gtk::PolicyType::Automatic);
         scroll.add(&self.lyrics_text);
         put(f, &scroll, 6, 320, 468, 142);
         self.timing_controls(f);
         for (label, name, y) in [(&self.song, "song", 269), (&self.artist, "artist", 295)] {
+            label.set_max_width_chars(1);
             label.set_widget_name(name);
             label.set_xalign(0.);
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);

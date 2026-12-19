@@ -287,32 +287,7 @@ impl App {
         p.eq_visible = self.windows[4].is_visible();
     }
     pub fn setup(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.windows[0].connect_window_state_event(move |_, e| {
-            let flag = gtk::gdk::WindowState::ICONIFIED;
-            if e.changed_mask().contains(flag) {
-                if let Some(a) = weak.upgrade() {
-                    let minimized = e.new_window_state().contains(flag);
-                    for w in a
-                        .windows
-                        .iter()
-                        .skip(1)
-                        .chain(a.now.comments.get().into_iter())
-                    {
-                        if w.is_visible() {
-                            if minimized {
-                                w.iconify()
-                            } else {
-                                w.deiconify();
-                                w.present()
-                            }
-                        }
-                    }
-                }
-            }
-            glib::Propagation::Proceed
-        });
-
+        self.connect_window_group();
         for (i, w) in self.windows.iter().enumerate() {
             let a = self.clone();
             let weak = Rc::downgrade(self);
@@ -485,8 +460,17 @@ impl App {
             });
             let v = &self.views[i];
             let fixed = gtk::Fixed::new();
-            fixed.put(v, 0, 0);
-            w.add(&fixed);
+            if i == 6 {
+                // Only the skinned frame sets the window size. Long titles and lyrics
+                // must never increase the top-level requisition beyond the drawn frame.
+                let overlay = gtk::Overlay::new();
+                overlay.add(v);
+                overlay.add_overlay(&fixed);
+                w.add(&overlay);
+            } else {
+                fixed.put(v, 0, 0);
+                w.add(&fixed);
+            }
             let a = self.clone();
             v.connect_draw(move |view, c| {
                 let (width, height) = (view.width_request(), view.height_request());
@@ -495,7 +479,10 @@ impl App {
                     0 => {
                         let z = width as f64 / 550.;
                         c.scale(z, z);
-                        p.draw(c)
+                        p.draw(c);
+                        if !p.shaded {
+                            skin::options(c, a.cfg.borrow().on_top, width >= 550)
+                        }
                     }
                     1 => {
                         c.scale(2., 2.);
@@ -588,28 +575,20 @@ impl App {
                 };
                 let (x, y) = ((x * scale) as i32, (y * scale) as i32);
                 let w = &a.windows[i];
+                if i == 0
+                    && !a.p.borrow().shaded
+                    && (20..38).contains(&x)
+                    && (48..124).contains(&y)
+                    && e.button() == 1
+                {
+                    if e.event_type() == gtk::gdk::EventType::ButtonPress {
+                        a.player_option((y - 48) * 5 / 76)
+                    }
+                    return glib::Propagation::Stop;
+                }
                 if e.button() == 3 {
                     if i == 0 && (48..=196).contains(&x) && (86..=126).contains(&y) {
-                        let mut actions: Vec<(String, Box<dyn Fn()>)> = vec![];
-                        for (k, label) in ["Spectrum analyzer (bars)", "Oscilloscope", "Off"]
-                            .iter()
-                            .enumerate()
-                        {
-                            let app = a.clone();
-                            let prefix = if a.p.borrow().mini_vis as usize == k {
-                                "✓ "
-                            } else {
-                                ""
-                            };
-                            actions.push((
-                                format!("{prefix}{label}"),
-                                Box::new(move || {
-                                    app.p.borrow_mut().mini_vis = k as u8;
-                                    app.views[0].queue_draw()
-                                }),
-                            ));
-                        }
-                        menu(actions)
+                        a.mini_menu()
                     } else if i == 5 {
                         a.visual_menu()
                     } else {
@@ -653,7 +632,7 @@ impl App {
                         a.drag.take();
                         a.shade(i);
                     } else if i == 0 && x >= 486 {
-                        a.windows[0].iconify();
+                        a.minimize_group();
                     } else if e.button() == 1 {
                         a.begin_drag(i, e);
                     }
@@ -819,6 +798,60 @@ impl App {
             _ if matches!(self.svc(), YT | SP) => self.prompt_link(),
             _ if self.svc() == 0 => self.files(true),
             _ => self.toggle(3),
+        }
+    }
+    fn mini_menu(self: &Rc<Self>) {
+        let a = self;
+        let mut actions: Vec<(String, Box<dyn Fn()>)> = vec![];
+        for (k, label) in ["Spectrum analyzer (bars)", "Oscilloscope", "Off"]
+            .iter()
+            .enumerate()
+        {
+            let app = a.clone();
+            let prefix = if a.p.borrow().mini_vis as usize == k {
+                "✓ "
+            } else {
+                ""
+            };
+            actions.push((
+                format!("{prefix}{label}"),
+                Box::new(move || {
+                    app.p.borrow_mut().mini_vis = k as u8;
+                    app.views[0].queue_draw()
+                }),
+            ));
+        }
+        menu(actions)
+    }
+    fn player_option(self: &Rc<Self>, index: i32) {
+        match index {
+            0 => self.settings_menu(),
+            1 => self.toggle_top(),
+            2 => {
+                let info = {
+                    let p = self.p.borrow();
+                    p.queue.current().map(|t| {
+                        format!(
+                            "{}\n{}\n{}\n{}    {}",
+                            t.title,
+                            t.artist,
+                            t.album,
+                            duration(t.dur),
+                            NAMES[t.service]
+                        )
+                    })
+                };
+                self.info(
+                    "Song information",
+                    info.as_deref().unwrap_or("No song selected"),
+                )
+            }
+            3 => self.size(if self.views[0].width_request() >= 550 {
+                275
+            } else {
+                550
+            }),
+            _ => self.mini_menu(),
         }
     }
     fn click(self: &Rc<Self>, i: usize, x: i32, y: i32, drag: bool) {

@@ -6,6 +6,7 @@ mod comments;
 mod dock;
 mod extras;
 mod font;
+mod group;
 mod integration;
 mod library;
 mod lyrics;
@@ -59,6 +60,7 @@ struct Settings {
     overlay_lyrics: bool,
     overlay_comments: bool,
     duck: u8,
+    #[serde(rename = "close_to_tray")]
     tray: bool,
     hotkeys: bool,
     visual: usize,
@@ -111,7 +113,7 @@ impl Default for Settings {
             overlay_lyrics: false,
             overlay_comments: false,
             duck: 0,
-            tray: false,
+            tray: true,
             hotkeys: false,
             visual: 0,
             visual_auto: false,
@@ -202,6 +204,7 @@ impl Player {
     }
 }
 struct App {
+    group: group::WindowGroup,
     now: now::Now,
     hidden_pos: RefCell<std::collections::HashMap<usize, (i32, i32)>>,
     mini_click: Cell<u32>,
@@ -600,7 +603,12 @@ impl App {
                     .unwrap_or_else(|| w.position())
             })
             .collect();
-        cfg.visible = self.windows.iter().map(|w| w.is_visible()).collect();
+        cfg.visible = self
+            .group
+            .visible
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.windows.iter().map(|w| w.is_visible()).collect());
         if let Some((visible, rolled)) = self.mini.borrow().as_ref() {
             cfg.visible = visible.clone();
             if !rolled {
@@ -705,6 +713,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         views.push(area);
     }
     let app = Rc::new(App {
+        group: Default::default(),
         now: Default::default(),
         hidden_pos: Default::default(),
         mini_click: Cell::new(0),

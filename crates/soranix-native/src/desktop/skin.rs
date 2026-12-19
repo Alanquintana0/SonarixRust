@@ -372,7 +372,7 @@ pub fn playlist(p: &Player, c: &cairo::Context, width: i32, footer: i32) {
     b("pledit", 126, 72, 150, 38, width - 150, footer);
     accent(c, p.service);
     let seconds = p.queue.tracks.iter().map(|t| t.dur / 1000).sum::<u64>();
-    display(
+    center_display(
         c,
         &format!(
             "{} / {}:{:02}",
@@ -380,15 +380,24 @@ pub fn playlist(p: &Player, c: &cairo::Context, width: i32, footer: i32) {
             seconds / 60,
             seconds % 60
         ),
-        width - 143,
-        footer + 10,
+        width - 145,
+        footer + 8,
+        92,
+        10,
     );
     let now = p.time().0 / 1_000_000_000;
-    display(
+    // The skin embeds its own colon. Clear it before drawing the complete clock.
+    c.set_source_rgb(0., 0., 0.);
+    c.rectangle((width - 87) as f64, (footer + 22) as f64, 34., 8.);
+    let _ = c.fill();
+    accent(c, p.service);
+    center_display(
         c,
         &format!("{:02}:{:02}", now / 60, now % 60),
-        width - 81,
-        footer + 17,
+        width - 87,
+        footer + 22,
+        34,
+        8,
     );
 }
 pub fn equalizer(p: &Player, c: &cairo::Context) {
@@ -544,4 +553,49 @@ impl Player {
         }
         let _ = c.restore();
     }
+}
+
+pub(super) fn center_display(
+    c: &cairo::Context,
+    text: &str,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
+    let len = glyph_width(text);
+    let _ = c.save();
+    c.rectangle(x as f64, y as f64, width as f64, height as f64);
+    c.clip();
+    display(c, text, x + (width - len) / 2, y + (height - 5) / 2);
+    let _ = c.restore();
+}
+pub(super) fn options(c: &cairo::Context, top: bool, double: bool) {
+    c.set_source_rgb(0.18, 0.19, 0.26);
+    c.rectangle(10., 24., 9., 38.);
+    let _ = c.fill();
+    for (i, letter) in ["O", "A", "I", "D", "V"].iter().enumerate() {
+        if (i == 1 && top) || (i == 3 && double) {
+            c.set_source_rgb(0.3, 1., 0.25)
+        } else {
+            c.set_source_rgb(0.74, 0.76, 0.87)
+        }
+        center_display(c, letter, 10, 24 + i as i32 * 38 / 5, 9, 8)
+    }
+}
+
+pub(super) fn glyph_width(text: &str) -> i32 {
+    text.chars()
+        .filter_map(font::glyph)
+        .map(|g| g.find('|').unwrap_or(3) as i32 + 1)
+        .sum::<i32>()
+        .saturating_sub(1)
+        .max(0)
+}
+
+#[test]
+fn bitmap_width_uses_variable_glyphs_and_excludes_trailing_spacing() {
+    assert_eq!(glyph_width(""), 0);
+    assert_eq!(glyph_width("00"), 7);
+    assert!(glyph_width("COMMENTS") > glyph_width("LYRICS"));
 }

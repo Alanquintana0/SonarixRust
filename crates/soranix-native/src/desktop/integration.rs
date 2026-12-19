@@ -7,6 +7,8 @@ use libappindicator::{AppIndicator, AppIndicatorStatus};
 use soranix_core::api_server::{ChannelPageAsker, LocalApiManager, API_PORT};
 pub(super) struct Desktop {
     tray: RefCell<Option<AppIndicator>>,
+    legacy_icon: RefCell<Option<glib::Object>>,
+    watcher: Cell<bool>,
     keys: RefCell<Option<GlobalHotKeyManager>>,
     pub api: Arc<LocalApiManager>,
     ask: Arc<ChannelPageAsker>,
@@ -28,6 +30,8 @@ impl Desktop {
         );
         Self {
             tray: Default::default(),
+            legacy_icon: Default::default(),
+            watcher: Cell::new(false),
             keys: Default::default(),
             api,
             ask,
@@ -80,9 +84,7 @@ impl App {
         self.services.rt.spawn(async move {
             api.start_if_enabled().await;
         });
-        if self.cfg.borrow().tray {
-            self.set_tray(true)
-        }
+        self.watch_tray();
         if self.cfg.borrow().hotkeys {
             self.set_keys(true)
         }
@@ -162,53 +164,155 @@ impl App {
             Err(e) => self.info("Global hotkeys", &e.to_string()),
         }
     }
-    pub(super) fn set_tray(self: &Rc<Self>, on: bool) {
-        self.cfg.borrow_mut().tray = false;
-        if on && self.desktop.tray.borrow().is_none() {
-            if std::panic::catch_unwind(|| std::sync::LazyLock::force(&libappindicator::LIB))
-                .is_err()
-            {
-                self.info("Tray", "Install libayatana-appindicator3 to use the tray.");
-                return;
-            }
-            let mut i = AppIndicator::new("Soranix", "audio-x-generic");
-            let mut m = popup::popup();
-            for label in ["Show Soranix", "Play / Pause", "Next", "Exit"] {
-                let a = self.clone();
-                popup::add(&m, label, move || match label {
-                    "Show Soranix" => {
-                        for w in &a.windows {
-                            if w.is_visible() {
-                                w.present()
-                            }
-                        }
-                        a.windows[0].present()
+    fn watch_tray(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let gone = weak.clone();
+        gtk::gio::bus_watch_name(
+            gtk::gio::BusType::Session,
+            "org.kde.StatusNotifierWatcher",
+            gtk::gio::BusNameWatcherFlags::NONE,
+            move |_, _, _| {
+                if let Some(a) = weak.upgrade() {
+                    a.desktop.watcher.set(true);
+                    a.refresh_icon()
+                }
+            },
+            move |_, _| {
+                if let Some(a) = gone.upgrade() {
+                    a.desktop.watcher.set(false);
+                    a.refresh_icon();
+                    if !a.icon_available() {
+                        a.tray_lost()
                     }
+                }
+            },
+        );
+        self.refresh_icon();
+    }
+    fn tray_menu(self: &Rc<Self>) -> gtk::Menu {
+        let m = popup::popup();
+        for label in [
+            "Show Soranix",
+            "Play / Pause",
+            "Previous",
+            "Next",
+            "Stop",
+            "Exit",
+        ] {
+            let weak = Rc::downgrade(self);
+            popup::add(&m, label, move || {
+                let Some(a) = weak.upgrade() else { return };
+                match label {
+                    "Show Soranix" => a.restore_group(),
                     "Exit" => a.exit(),
+                    "Previous" => a.transport(0),
                     "Next" => a.transport(4),
+                    "Stop" => a.transport(3),
                     _ => {
                         a.command("toggle", None);
                     }
-                });
-            }
-            m.show_all();
-            i.set_menu(&mut m);
-            self.desktop.tray.replace(Some(i));
+                }
+            });
         }
-        if let Some(i) = self.desktop.tray.borrow_mut().as_mut() {
-            i.set_status(if on {
+        m.show_all();
+        m
+    }
+    fn refresh_icon(self: &Rc<Self>) {
+        let on = self.cfg.borrow().tray;
+        let d = &self.desktop;
+        if on && d.watcher.get() && d.tray.borrow().is_none() {
+            if std::panic::catch_unwind(|| std::sync::LazyLock::force(&libappindicator::LIB))
+                .is_ok()
+            {
+                let mut i = AppIndicator::new("soranix-native", "audio-x-generic");
+                let icon = root().join("soranix.png");
+                if soranix_core::storage::write_private_file(
+                    &icon,
+                    include_bytes!("../../assets/icons/icon-64.png"),
+                )
+                .is_ok()
+                {
+                    i.set_icon_full(&icon.to_string_lossy(), "Soranix");
+                }
+                i.set_title("Soranix");
+                i.set_menu(&mut self.tray_menu());
+                d.tray.replace(Some(i));
+            }
+        }
+        let modern = on && d.watcher.get() && d.tray.borrow().is_some();
+        if let Some(i) = d.tray.borrow_mut().as_mut() {
+            i.set_status(if modern {
                 AppIndicatorStatus::Active
             } else {
                 AppIndicatorStatus::Passive
-            });
+            })
         }
+        let legacy = on
+            && !modern
+            && gtk::gdk::Display::default().is_some_and(|d| d.type_().name().contains("X11"));
+        if legacy && d.legacy_icon.borrow().is_none() {
+            if let Some(pix) = skin::decode(include_bytes!("../../assets/icons/icon-64.png"), 128) {
+                // GtkStatusIcon was omitted from gtk-rs. Register its GTK3 type on
+                // the GTK main thread and use GObject properties and signals.
+                let ty: glib::Type =
+                    unsafe { glib::translate::from_glib(gtk::ffi::gtk_status_icon_get_type()) };
+                let icon = glib::Object::builder_with_type(ty)
+                    .property("pixbuf", pix)
+                    .property("title", "Soranix")
+                    .property("tooltip-text", "Soranix")
+                    .build();
+                let weak = Rc::downgrade(self);
+                icon.connect_local("activate", false, move |_| {
+                    if let Some(a) = weak.upgrade() {
+                        a.restore_group()
+                    }
+                    None
+                });
+                let menu = self.tray_menu();
+                icon.connect_local("popup-menu", false, move |args| {
+                    menu.popup_easy(
+                        args[1].get::<u32>().unwrap_or(3),
+                        args[2].get::<u32>().unwrap_or_default(),
+                    );
+                    None
+                });
+                let weak = Rc::downgrade(self);
+                icon.connect_notify_local(Some("embedded"), move |i, _| {
+                    if !i.property::<bool>("embedded") {
+                        if let Some(a) = weak.upgrade() {
+                            if !a.desktop.watcher.get() {
+                                a.tray_lost()
+                            }
+                        }
+                    }
+                });
+                d.legacy_icon.replace(Some(icon));
+            }
+        }
+        if let Some(icon) = d.legacy_icon.borrow().as_ref() {
+            icon.set_property("visible", legacy)
+        }
+    }
+    fn icon_available(&self) -> bool {
+        self.desktop.watcher.get() && self.desktop.tray.borrow().is_some()
+            || self
+                .desktop
+                .legacy_icon
+                .borrow()
+                .as_ref()
+                .is_some_and(|i| i.property::<bool>("embedded"))
+    }
+    pub(super) fn set_tray(self: &Rc<Self>, on: bool) {
         self.cfg.borrow_mut().tray = on;
+        self.refresh_icon();
     }
     pub(super) fn close_player(&self) {
-        if self.cfg.borrow().tray {
-            self.windows[0].iconify()
-        } else {
+        if !self.cfg.borrow().tray {
             self.exit()
+        } else if self.icon_available() {
+            self.background()
+        } else {
+            self.minimize_group()
         }
     }
 }

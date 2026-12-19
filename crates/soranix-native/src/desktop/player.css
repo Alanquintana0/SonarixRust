@@ -79,14 +79,13 @@
 #classic-popup check {min-height:11px;min-width:11px;color:inherit;border:0;background:none;box-shadow:none;}
 #classic-popup separator {min-height:0;margin:3px 0;border-top:1px solid #858585;border-bottom:1px solid white;}
 #native button#now-lit, #native button#now-switch {
- font: bold 11px Arial,sans-serif; padding: 0 1px;
- background: HEADBG; color: LABEL;
+ font: bold 10px Arial,sans-serif; padding:0; border:0;
 }
-#native button#now-lit {text-shadow:0 0 4px alpha(ACCENT,0.65); border-color:#a1a1c1;}
+#native #now-panel button {font-size:11px; padding:0 1px;}
 #native #lyrics {font: 14px Arial,sans-serif; background:#000;}
 #native #song {font: bold 15px Arial,sans-serif;}
 #native #artist {font: 13px Arial,sans-serif;}
 #native #comments-alt, #native #comments-alt viewport {background:#202033;color:#ffffff;}
-#native button#now-lit label {text-shadow:0 0 4px alpha(#73ff35,0.6);}
+
 #native #comments #message {color:#f4f4ff;font:12px Arial,sans-serif;}
 #native #comments-alt #message {color:ACCENT;font:12px Arial,sans-serif;}

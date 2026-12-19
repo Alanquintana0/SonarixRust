@@ -162,7 +162,15 @@ impl App {
         self.translate_menu(&m);
         show(m);
     }
-    fn size(&self, w: i32) {
+    pub(super) fn toggle_top(&self) {
+        let on = !self.cfg.borrow().on_top;
+        self.cfg.borrow_mut().on_top = on;
+        for w in self.windows.iter().chain(self.now.comments.get()) {
+            w.set_keep_above(on)
+        }
+        self.views[0].queue_draw()
+    }
+    pub(super) fn size(&self, w: i32) {
         if self.rolls.borrow().contains_key(&0) {
             self.shade(0);
         }
@@ -302,13 +310,7 @@ impl App {
             "Links (play Spotify, YouTube Music and SoundCloud links)",
             links,
         );
-        self.tick(&m, "Always on top", cfg.on_top, |a| {
-            let mut c = a.cfg.borrow_mut();
-            c.on_top = !c.on_top;
-            for w in &a.windows {
-                w.set_keep_above(c.on_top);
-            }
-        });
+        self.tick(&m, "Always on top", cfg.on_top, |a| a.toggle_top());
         self.tick(
             &m,
             "Song on the taskbar button (its name, and how far it has played)",

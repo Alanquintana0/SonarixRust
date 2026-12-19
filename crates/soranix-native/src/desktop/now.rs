@@ -107,6 +107,61 @@ impl App {
                 a.sync_now();
             });
             b.set_widget_name("now-switch");
+            let caption = label.to_uppercase();
+            b.connect_draw(move |b, c| {
+                let w = b.allocated_width();
+                let h = b.allocated_height();
+                let down = b.state_flags().contains(gtk::StateFlags::ACTIVE);
+                let lit = b.widget_name() == "now-lit";
+                let rect = |x: i32, y: i32, width: i32, height: i32, rgb: u32| {
+                    c.set_source_rgb(
+                        (rgb >> 16) as f64 / 255.,
+                        ((rgb >> 8) & 255) as f64 / 255.,
+                        (rgb & 255) as f64 / 255.,
+                    );
+                    c.rectangle(x as f64, y as f64, width as f64, height as f64);
+                    let _ = c.fill();
+                };
+                let (hi, lo) = if down {
+                    (0x525868, 0xf7fdff)
+                } else {
+                    (0xf7fdff, 0x525868)
+                };
+                rect(0, 0, w, h, lo);
+                rect(0, 0, w - 2, h - 2, hi);
+                rect(2, 2, w - 4, h - 4, 0x8995aa);
+                rect(
+                    4,
+                    4,
+                    w - 8,
+                    h - 8,
+                    if b.state_flags().contains(gtk::StateFlags::PRELIGHT) {
+                        0xe6f4ff
+                    } else {
+                        0xc6d2e1
+                    },
+                );
+                let shift = if down { 2 } else { 0 };
+                let y = (h - 8) / 2 + shift;
+                rect(7 + shift, y, 8, 8, 0x4d5766);
+                rect(
+                    9 + shift,
+                    y + 2,
+                    6,
+                    6,
+                    if lit { 0x72ff39 } else { 0x323444 },
+                );
+                let scale =
+                    ((w - 27) as f64 / skin::glyph_width(&caption).max(1) as f64).clamp(0.5, 2.);
+                let _ = c.save();
+                c.translate((18 + shift) as f64, ((h - 10) / 2 + shift) as f64);
+                c.scale(scale, 2.);
+                c.set_source_rgb(0.16, 0.21, 0.28);
+                skin::display(c, &caption, 0, 0);
+                let _ = c.restore();
+                glib::Propagation::Stop
+            });
+
             put(f, &b, 6 + i as i32 * 85, 30, 80, 25);
             buttons.push(b);
         }
@@ -142,14 +197,8 @@ impl App {
                     n.comments.get().is_some_and(|w| w.is_visible()),
                 ])
             {
-                if let Some(label) = b.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-                    let led = if on {
-                        "<span foreground='#76ff38'>■</span>"
-                    } else {
-                        "▫"
-                    };
-                    label.set_markup(&format!("{led} {text}"));
-                }
+                b.set_tooltip_text(Some(text));
+                b.queue_draw();
                 b.set_widget_name(if on { "now-lit" } else { "now-switch" });
             }
         }

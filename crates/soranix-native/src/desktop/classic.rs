@@ -169,9 +169,6 @@ pub fn player(p: &Player, c: &Context) {
     let f = Face(c, p);
     f.bar("SORANIX", 275, 116, true);
     f.inset(9, 22, 96, 42, 0x05050b);
-    for (i, ch) in ["O", "A", "I", "D", "V"].iter().enumerate() {
-        f.label(13, 26 + i as i32 * 7, ch, MUTED);
-    }
     let (pos, len) = p.time();
     let left = p.remaining && len > 1;
     f.clock(
@@ -356,7 +353,7 @@ pub fn playlist(p: &Player, c: &Context, w: i32, footer: i32) {
     ] {
         f.inset(x, y, width, 8, 0x080812);
         f.lit();
-        display(c, &s, x + width / 2 - s.len() as i32 * 2, y + 1);
+        super::skin::center_display(c, &s, x, y, width, 8);
     }
     f.label(w - 150, footer + 21, "<<  >  II  #  >>  ^", TEXT);
 }

@@ -2,7 +2,7 @@ use super::*;
 use gtk::gdk;
 
 pub struct Panel {
-    fixed: gtk::Fixed,
+    pub(super) fixed: gtk::Fixed,
     initial: (i32, i32),
     children: Vec<(gtk::Widget, i32, i32, i32, i32)>,
     pub grip: gtk::DrawingArea,
@@ -132,9 +132,9 @@ impl App {
                     let art_height = if !media {
                         0
                     } else if lyrics {
-                        (h - 92) / 2
+                        (h - 108) / 2
                     } else {
-                        h - 122
+                        h - 132
                     };
                     let top = 60 + art_height;
                     let show = match y {
@@ -148,7 +148,7 @@ impl App {
                                 2
                             };
                             let slot = if index == 3 && count == 3 { 2 } else { index };
-                            let step = ((w - 12) / count).min(94);
+                            let step = ((w - 12 - if w >= 460 { 72 } else { 0 }) / count).min(94);
                             x = 6 + step * slot;
                             cw = step - 3;
                             index < 2 || index == 2 && count == 4 || index == 3 && count > 2
@@ -169,15 +169,16 @@ impl App {
                         }
                         320 => {
                             y = top + 56;
-                            ch = h - 38 - y;
+                            ch = h - 46 - y;
                             cw = w - 12;
                             lyrics
                         }
                         468 => {
-                            y = h - 32;
+                            y = h - 42;
+                            ch = 23;
                             if w < 365 && x >= 196 {
-                                cw = 48;
-                                x = if x == 196 { 196 } else { 246 };
+                                cw = 46;
+                                x = if x == 196 { 194 } else { 242 };
                             }
                             lyrics
                         }
