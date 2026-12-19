@@ -1,4 +1,19 @@
 #native { background: PANEL; color: LABEL;  }
+window#native,
+window#native.csd,
+window#native.ssd,
+window#native.solid-csd,
+window#native decoration,
+window#native.csd decoration,
+#native decoration {
+    border: 0;
+    border-width: 0;
+    border-radius: 0;
+    box-shadow: none;
+    margin: 0;
+    padding: 0;
+    outline: 0;
+}
 #native button, #native treeview header button {
     min-width: 0; min-height: 0; padding: 1px 4px; background: HEADBG;
     border: 1px solid #676788; border-radius: 0; box-shadow:none;

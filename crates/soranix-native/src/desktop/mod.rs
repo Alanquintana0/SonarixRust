@@ -637,6 +637,10 @@ impl App {
     }
 }
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
+        std::env::set_var("GDK_BACKEND", "x11,wayland");
+    }
     gtk::init()?;
     gst::init()?;
     let mut cfg: Settings = std::fs::read(config())
