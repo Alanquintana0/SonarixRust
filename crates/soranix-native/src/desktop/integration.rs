@@ -206,11 +206,7 @@ impl App {
     }
     pub(super) fn close_player(&self) {
         if self.cfg.borrow().tray {
-            for w in &self.windows {
-                if w.is_visible() {
-                    w.iconify()
-                }
-            }
+            self.windows[0].iconify()
         } else {
             self.exit()
         }

@@ -499,6 +499,7 @@ impl App {
     pub fn service(self: &Rc<Self>, svc: usize) {
         self.clear_playlists();
         self.p.borrow_mut().service = svc;
+        self.sync_now();
         let l = &self.lib;
         l.history.borrow_mut().clear();
         l.next.take();

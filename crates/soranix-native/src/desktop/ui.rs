@@ -262,11 +262,14 @@ impl App {
                 self.views[i].width_request(),
                 self.views[i].height_request(),
             );
-            w.move_(
-                l.clamp(screen.x(), screen.x() + (screen.width() - width).max(0)),
-                t.clamp(screen.y(), screen.y() + (screen.height() - height).max(0)),
-            );
+            let l = l.clamp(screen.x(), screen.x() + (screen.width() - width).max(0));
+            let t = t.clamp(screen.y(), screen.y() + (screen.height() - height).max(0));
+            self.hidden_pos.borrow_mut().insert(i, (l, t));
+            w.move_(l, t);
             w.child().unwrap().show_all();
+            if i == 6 {
+                self.reflow_now();
+            }
             w.set_visible(
                 i == 0
                     || if restore {
@@ -284,8 +287,51 @@ impl App {
         p.eq_visible = self.windows[4].is_visible();
     }
     pub fn setup(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.windows[0].connect_window_state_event(move |_, e| {
+            let flag = gtk::gdk::WindowState::ICONIFIED;
+            if e.changed_mask().contains(flag) {
+                if let Some(a) = weak.upgrade() {
+                    let minimized = e.new_window_state().contains(flag);
+                    for w in a
+                        .windows
+                        .iter()
+                        .skip(1)
+                        .chain(a.now.comments.get().into_iter())
+                    {
+                        if w.is_visible() {
+                            if minimized {
+                                w.iconify()
+                            } else {
+                                w.deiconify();
+                                w.present()
+                            }
+                        }
+                    }
+                }
+            }
+            glib::Propagation::Proceed
+        });
+
         for (i, w) in self.windows.iter().enumerate() {
             let a = self.clone();
+            let weak = Rc::downgrade(self);
+            w.connect_configure_event(move |w, _| {
+                if w.is_mapped() {
+                    if let Some(a) = weak.upgrade() {
+                        a.hidden_pos.borrow_mut().insert(i, w.position());
+                    }
+                }
+                false
+            });
+            let weak = Rc::downgrade(self);
+            w.connect_show(move |w| {
+                if let Some(a) = weak.upgrade() {
+                    if let Some((x, y)) = a.hidden_pos.borrow().get(&i).copied() {
+                        w.move_(x, y)
+                    }
+                }
+            });
             w.drag_dest_set(
                 gtk::DestDefaults::ALL,
                 &[gtk::TargetEntry::new(
@@ -534,14 +580,6 @@ impl App {
             );
             let a = self.clone();
             v.connect_button_press_event(move |_, e| {
-                if e.button() == 3 {
-                    if i == 5 {
-                        a.visual_menu()
-                    } else {
-                        a.menu();
-                    }
-                    return glib::Propagation::Stop;
-                }
                 let (x, y) = e.position();
                 let scale = if i == 0 {
                     550. / a.views[0].width_request() as f64
@@ -550,6 +588,53 @@ impl App {
                 };
                 let (x, y) = ((x * scale) as i32, (y * scale) as i32);
                 let w = &a.windows[i];
+                if e.button() == 3 {
+                    if i == 0 && (48..=196).contains(&x) && (86..=126).contains(&y) {
+                        let mut actions: Vec<(String, Box<dyn Fn()>)> = vec![];
+                        for (k, label) in ["Spectrum analyzer (bars)", "Oscilloscope", "Off"]
+                            .iter()
+                            .enumerate()
+                        {
+                            let app = a.clone();
+                            let prefix = if a.p.borrow().mini_vis as usize == k {
+                                "✓ "
+                            } else {
+                                ""
+                            };
+                            actions.push((
+                                format!("{prefix}{label}"),
+                                Box::new(move || {
+                                    app.p.borrow_mut().mini_vis = k as u8;
+                                    app.views[0].queue_draw()
+                                }),
+                            ));
+                        }
+                        menu(actions)
+                    } else if i == 5 {
+                        a.visual_menu()
+                    } else {
+                        a.menu();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if i == 0 && e.button() == 1 && (48..=196).contains(&x) && (86..=126).contains(&y) {
+                    let serial = a.mini_click.get().wrapping_add(1);
+                    a.mini_click.set(serial);
+                    if e.event_type() == gtk::gdk::EventType::DoubleButtonPress {
+                        a.toggle(5)
+                    } else if e.event_type() == gtk::gdk::EventType::ButtonPress {
+                        let app = a.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+                            if app.mini_click.get() == serial {
+                                let mut p = app.p.borrow_mut();
+                                p.mini_vis = (p.mini_vis + 1) % 3;
+                                drop(p);
+                                app.views[0].queue_draw();
+                            }
+                        });
+                    }
+                    return glib::Propagation::Stop;
+                }
                 if y < [28, 40, 30, 26, 28, 26, 26][i] {
                     if x > (if i == 0 { 550 } else { w.size().0 })
                         - if matches!(i, 3 | 5 | 6) { 22 } else { 24 }
@@ -835,7 +920,7 @@ impl App {
                 self.seek_to(f);
             }
             _ if drag => return,
-            (38..=97, 25..=42) if self.p.borrow().classic => {
+            (38..=100, 25..=42) => {
                 let mut p = self.p.borrow_mut();
                 p.remaining = !p.remaining;
             }

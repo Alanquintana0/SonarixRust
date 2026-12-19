@@ -313,6 +313,10 @@ pub async fn stream(id: &str) -> Option<Url> {
             return Some(url);
         }
     }
+    resolve_format(&track, "bestaudio[protocol=https]").await
+}
+pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
+    let track = catalog::track(YT, &track.id)?;
     // Optional local resolver. Never read user configuration, browser cookies or playlists.
     let bundled = std::env::current_exe()
         .ok()?
@@ -334,7 +338,7 @@ pub async fn stream(id: &str) -> Option<Url> {
         "--no-playlist",
         "--no-warnings",
         "-f",
-        "bestaudio[protocol=https]",
+        format,
         "--get-url",
         "--",
         track.uri.as_str(),
@@ -438,4 +442,18 @@ pub(super) async fn related(id: String) -> Result<Vec<Track>> {
         })
         .take(25)
         .collect())
+}
+
+pub async fn lyrics(id: &str) -> Option<String> {
+    let v = api("next", json!({"videoId":id,"isAudioOnly":true}))
+        .await
+        .ok()?;
+    let tab = all(&v, "tabRenderer")
+        .into_iter()
+        .find(|t| t["title"] == "Lyrics")?;
+    let page = tab.pointer("/endpoint/browseEndpoint/browseId")?.as_str()?;
+    let v = api("browse", json!({"browseId":page})).await.ok()?;
+    Some(text(
+        &first(&v, "musicDescriptionShelfRenderer")["description"],
+    ))
 }

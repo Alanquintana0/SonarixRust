@@ -51,6 +51,15 @@ impl App {
         yes
     }
     pub fn prompt(&self, title: &str, fields: &[&str], cert: bool) -> Option<Vec<Value>> {
+        self.prompt_with_values(title, fields, cert, &[])
+    }
+    pub(super) fn prompt_with_values(
+        &self,
+        title: &str,
+        fields: &[&str],
+        cert: bool,
+        values: &[&str],
+    ) -> Option<Vec<Value>> {
         let d = gtk::Dialog::with_buttons(
             Some(title),
             Some(&self.windows[3]),
@@ -64,6 +73,9 @@ impl App {
         for name in fields {
             let e = gtk::Entry::new();
             e.set_width_chars(46);
+            if let Some(text) = values.get(entries.len()) {
+                e.set_text(text)
+            }
             e.set_placeholder_text(Some(name));
             e.set_visibility(!matches!(
                 *name,
@@ -301,10 +313,7 @@ impl App {
         menu(items)
     }
     pub fn song_layout(self: &Rc<Self>, f: &gtk::Fixed) {
-        let cover = gtk::EventBox::new();
-        cover.set_widget_name("art");
-        cover.add(&self.cover);
-        put(f, &cover, 6, 60, 468, 204);
+        self.build_now(f);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         self.lyrics_text.set_line_wrap(true);
         self.lyrics_text.set_selectable(true);
@@ -314,15 +323,6 @@ impl App {
         scroll.add(&self.lyrics_text);
         put(f, &scroll, 6, 320, 468, 142);
         self.timing_controls(f);
-        for (label, widget, x) in [
-            ("Cover art", cover.upcast::<gtk::Widget>(), 6),
-            ("Lyrics", scroll.upcast::<gtk::Widget>(), 109),
-        ] {
-            let toggle = gtk::ToggleButton::with_label(label);
-            toggle.set_active(true);
-            toggle.connect_toggled(move |b| widget.set_visible(b.is_active()));
-            put(f, &toggle, x, 30, 96, 25);
-        }
         for (label, name, y) in [(&self.song, "song", 269), (&self.artist, "artist", 295)] {
             label.set_widget_name(name);
             label.set_xalign(0.);
@@ -333,6 +333,8 @@ impl App {
     pub fn lyrics(self: &Rc<Self>) {
         self.windows[6].show();
         self.windows[6].present();
+        self.sync_now();
+
         let track = self.p.borrow().queue.current().cloned();
         if let Some(t) = track {
             self.update_song(&t);
@@ -342,8 +344,8 @@ impl App {
         let t = track.clone();
         self.song.set_text(&t.title);
         self.artist.set_text(&t.artist);
-        let cover = self.cover.clone();
-        cover.clear();
+        self.now.picture.take();
+        self.cover.queue_draw();
         self.set_lyrics("Loading…");
         let weak = Rc::downgrade(self);
         let id = self.play_id.get();
@@ -373,6 +375,9 @@ impl App {
                 } else {
                     None
                 };
+                if t.service == YT {
+                    return (ytm::lyrics(&t.id).await.unwrap_or_default(), artwork);
+                }
                 if matches!(t.service, 1 | 2) {
                     if let Ok(v) = s.dispatch(t.service, "lyrics", vec![json!(t.id)]).await {
                         return (
@@ -392,18 +397,11 @@ impl App {
                 if weak.upgrade().is_none_or(|a| a.play_id.get() != id) {
                     return;
                 }
-                if let Some(p) = pic.and_then(|b| skin::decode(&b, 4096)) {
-                    let size = 200. / p.width().max(p.height()) as f64;
-                    cover.set_from_pixbuf(
-                        p.scale_simple(
-                            (p.width() as f64 * size) as i32,
-                            (p.height() as f64 * size) as i32,
-                            gtk::gdk_pixbuf::InterpType::Bilinear,
-                        )
-                        .as_ref(),
-                    )
-                }
                 if let Some(a) = weak.upgrade() {
+                    a.now
+                        .picture
+                        .replace(pic.and_then(|b| skin::decode(&b, 4096)));
+                    a.cover.queue_draw();
                     a.set_lyrics(&lyrics);
                 }
             },

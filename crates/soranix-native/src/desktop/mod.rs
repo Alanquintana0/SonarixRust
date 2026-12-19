@@ -2,6 +2,7 @@ mod audio;
 mod catalog;
 mod choose;
 mod classic;
+mod comments;
 mod dock;
 mod extras;
 mod font;
@@ -9,6 +10,7 @@ mod integration;
 mod library;
 mod lyrics;
 mod media;
+mod now;
 mod popup;
 mod queue;
 mod resize;
@@ -37,6 +39,10 @@ use ui::*;
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    comments_geometry: Option<(i32, i32, i32, i32)>,
+    mini_vis: u8,
+    hide_art: bool,
+    hide_lyrics: bool,
     covers: bool,
     logo: bool,
     language: usize,
@@ -98,6 +104,10 @@ impl Default for Settings {
             sink: String::new(),
             startup: None,
             radio: false,
+            comments_geometry: None,
+            mini_vis: 0,
+            hide_art: false,
+            hide_lyrics: false,
             overlay_lyrics: false,
             overlay_comments: false,
             duck: 0,
@@ -139,6 +149,9 @@ fn config() -> PathBuf {
     root().join("settings.json")
 }
 struct Player {
+    mini_vis: u8,
+    mono: bool,
+    scroll_start: std::time::Instant,
     logo: bool,
     external: Option<media::External>,
     classic: bool,
@@ -156,6 +169,7 @@ struct Player {
     enabled: bool,
     auto: bool,
     gains: [f64; 11],
+    meter: audio::MiniMeter,
     spectrum: [f32; 36],
     kbps: u32,
     khz: u32,
@@ -188,6 +202,9 @@ impl Player {
     }
 }
 struct App {
+    now: now::Now,
+    hidden_pos: RefCell<std::collections::HashMap<usize, (i32, i32)>>,
+    mini_click: Cell<u32>,
     comments_feed: RefCell<Vec<String>>,
     duck_check: Cell<bool>,
     search_queue: Cell<bool>,
@@ -204,7 +221,7 @@ struct App {
     panels: RefCell<std::collections::HashMap<usize, resize::Panel>>,
     library_width: i32,
     playlist_height: i32,
-    cover: gtk::Image,
+    cover: gtk::DrawingArea,
     song: gtk::Label,
     artist: gtk::Label,
     timing: lyrics::Timing,
@@ -319,14 +336,18 @@ impl App {
         }
     }
     fn stop(&self) {
+        self.now.stop_video();
         self.fm_now.set(false);
         self.fm_sent.set(false);
         self.play_id.set(self.play_id.get() + 1);
         let mut p = self.p.borrow_mut();
         p.external = None;
         let _ = p.a.set(State::Null);
+        p.meter = Default::default();
         p.spectrum.fill(0.);
         p.a.wave.lock().unwrap().clear();
+        p.scroll_start = std::time::Instant::now();
+        p.mono = false;
         p.kbps = 0;
         p.khz = 0;
         drop(p);
@@ -396,7 +417,15 @@ impl App {
             self.service(t.service);
         }
         self.comments_feed.borrow_mut().clear();
-        if t.service == YT && self.cfg.borrow().overlay_comments {
+        self.sync_now();
+        self.resume_video();
+        if self.now.comments.get().is_some_and(|w| w.is_visible()) {
+            self.comments(false);
+        }
+        if matches!(t.service, 5 | YT)
+            && self.cfg.borrow().overlay_comments
+            && !self.now.comments.get().is_some_and(|w| w.is_visible())
+        {
             self.comments(true)
         }
         if self.windows[6].is_visible() || self.cfg.borrow().overlay_lyrics {
@@ -523,6 +552,10 @@ impl App {
     fn save(&self) {
         let mut cfg = self.cfg.borrow_mut();
         let p = self.p.borrow();
+        cfg.mini_vis = p.mini_vis;
+        cfg.hide_art = !self.now.media();
+        cfg.hide_lyrics = !self.now.lyrics.get();
+        cfg.comments_geometry = self.now.geometry.get();
         cfg.visual = self.visual.get();
         cfg.logo = p.logo;
         if cfg.resume && p.state() != State::Null {
@@ -555,7 +588,18 @@ impl App {
                 )
             })
             .collect();
-        cfg.positions = self.windows.iter().map(|w| w.position()).collect();
+        cfg.positions = self
+            .windows
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                self.hidden_pos
+                    .borrow()
+                    .get(&i)
+                    .copied()
+                    .unwrap_or_else(|| w.position())
+            })
+            .collect();
         cfg.visible = self.windows.iter().map(|w| w.is_visible()).collect();
         if let Some((visible, rolled)) = self.mini.borrow().as_ref() {
             cfg.visible = visible.clone();
@@ -595,6 +639,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         *v = v.clamp(-12., 12.)
     }
     let p = Player {
+        mini_vis: cfg.mini_vis % 3,
+        mono: false,
+        scroll_start: std::time::Instant::now(),
         external: None,
         logo: cfg.logo,
         classic: cfg.skin == "Soranix",
@@ -616,6 +663,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         enabled: cfg.enabled,
         auto: cfg.auto,
         gains,
+        meter: Default::default(),
         spectrum: [0.; 36],
         kbps: 0,
         khz: 0,
@@ -657,6 +705,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         views.push(area);
     }
     let app = Rc::new(App {
+        now: Default::default(),
+        hidden_pos: Default::default(),
+        mini_click: Cell::new(0),
         comments_feed: Default::default(),
         duck_check: Cell::new(false),
         search_queue: Cell::new(false),
@@ -679,7 +730,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         artist: gtk::Label::new(None),
         timing: Default::default(),
         lyrics_text: gtk::Label::new(None),
-        cover: gtk::Image::new(),
+        cover: gtk::DrawingArea::new(),
         services: Services::new(root())?,
         cfg: RefCell::new(cfg),
         p: RefCell::new(p),
@@ -699,10 +750,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.setup();
     app.theme();
     app.layout(true);
+    app.sync_now();
     app.connect_desktop();
     let a = app.clone();
     let _watch = bus.add_watch_local(move |_, msg| {
         match msg.view() {
+            gst::MessageView::Tag(tags) => {
+                let list = tags.tags();
+                if let Some(rate) = list
+                    .get::<gst::tags::Bitrate>()
+                    .map(|v| v.get())
+                    .or_else(|| list.get::<gst::tags::NominalBitrate>().map(|v| v.get()))
+                {
+                    a.p.borrow_mut().kbps = rate / 1000;
+                }
+            }
             gst::MessageView::Eos(_) => a.advance(false, true),
             gst::MessageView::Error(_) => {
                 a.stop();
@@ -712,8 +774,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(s) = msg.structure().filter(|s| s.name() == "spectrum") {
                     if let Ok(m) = s.get::<gst::List>("magnitude") {
                         let mut p = a.p.borrow_mut();
-                        for (v, b) in p.spectrum.iter_mut().zip(m.iter()) {
-                            *v = (b.get::<f32>().unwrap_or(-60.) / 60. + 1.).clamp(0., 1.)
+                        let mut db = [-100.; 256];
+                        for (v, b) in db.iter_mut().zip(m.iter()) {
+                            *v = b.get::<f32>().unwrap_or(-100.)
+                        }
+                        p.meter.update(&db);
+                        for (i, v) in p.spectrum.iter_mut().enumerate() {
+                            let max = db[i * 256 / 36..(i + 1) * 256 / 36]
+                                .iter()
+                                .copied()
+                                .fold(-100., f32::max);
+                            *v = (max / 60. + 1.).clamp(0., 1.);
+                        }
+                        if let Some(caps) =
+                            p.a.player
+                                .property::<Option<gst::Element>>("audio-sink")
+                                .and_then(|s| s.static_pad("sink"))
+                                .and_then(|pad| pad.current_caps())
+                        {
+                            if let Some(s) = caps.structure(0) {
+                                if let Ok(rate) = s.get::<i32>("rate") {
+                                    p.khz = (rate as u32 + 500) / 1000;
+                                }
+                                p.mono = s.get::<i32>("channels").ok() == Some(1);
+                            }
+                        }
+                        if a.views[0].is_mapped() {
+                            a.views[0].queue_draw()
                         }
                         if a.views[5].is_mapped() {
                             a.views[5].queue_draw()

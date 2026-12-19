@@ -24,7 +24,15 @@ Arrastra el triángulo inferior derecho para ajustar la biblioteca, la lista de 
 - **PL** muestra la lista de reproducción. **EQ** abre el ecualizador de diez bandas cuando está disponible el complemento de GStreamer. Los botones de reproducción aleatoria y repetición controlan la cola.
 - Al cerrar la ventana se guardan el skin, el volumen, el balance, el ecualizador y las opciones de la cola en `$XDG_CONFIG_HOME/soranix-native/settings.json` o en `~/.config/soranix-native/settings.json`.
 
-Con el aspecto Classic, pulsa el reloj para alternar entre el tiempo transcurrido y el restante. **Now Playing** muestra la portada y las letras sincronizadas del servidor o de un archivo local `.lrc` con el mismo nombre que la pista. Ajusta las letras en pasos de 0,1 segundos con las flechas. **Sync** restablece el desfase y **Theme** cambia el color del texto.
+En el reproductor principal, el título largo se desplaza automáticamente. Pulsa el reloj para alternar entre el tiempo transcurrido y el restante. Un clic en el analizador cambia entre barras, osciloscopio y pantalla apagada. El doble clic muestra u oculta el visualizador grande. El botón derecho permite elegir el modo directamente.
+
+Al minimizar la ventana principal también se minimizan los paneles visibles. Al restaurarla, los paneles que habías cerrado siguen cerrados. En X11, cada panel conserva su posición al volver a abrirlo.
+
+En **Now Playing**, **Cover art** y **Video** se excluyen mutuamente. El vídeo está disponible para pistas compatibles de YouTube Music y utiliza un flujo independiente de hasta 480p. Requiere yt-dlp y un decodificador de vídeo de GStreamer. Al desactivar **Lyrics**, la imagen ocupa el espacio disponible. Al apagar la portada y el vídeo, las letras se expanden.
+
+Las letras pueden proceder del servicio o de un archivo local `.lrc`. **Search** permite revisar y enviar a LRCLIB el título y el artista. Ajusta la sincronización en pasos de 0,1 segundos con las flechas. **Sync** restablece el desfase y **Theme** cambia el color del texto.
+
+**Comments** abre una ventana con comentarios públicos de YouTube o SoundCloud. Puedes filtrar los comentarios cargados. La publicación en SoundCloud requiere una sesión válida. YouTube funciona en modo de lectura.
 
 En Navidrome, la barra lateral muestra las canciones, los álbumes y los artistas favoritos, además de accesos directos a las primeras 50 listas. **Playlists** abre la lista completa. Las miniaturas se solicitan a medida que las filas aparecen en pantalla.
 

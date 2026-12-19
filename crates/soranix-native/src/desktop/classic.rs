@@ -192,28 +192,13 @@ pub fn player(p: &Player, c: &Context) {
         }
         _ => f.rect(27, 31, 6, 6),
     }
-    for (i, v) in p.spectrum.chunks(2).enumerate() {
-        let h = (v[0].max(v[1]) * 16.).round() as i32;
-        let x = 25 + i as i32 * 4;
-        f.lit();
-        f.rect(x, 62 - h, 3, h.max(1));
-        if h > 1 {
-            f.fill(x, 61 - h, 3, 1, 0x65f5ce);
-            f.fill(x, 59 - h, 3, 1, 0xdcb894);
-        }
-    }
+    p.mini_spectrum(c);
     f.inset(111, 25, 156, 14, 0x070710);
     f.lit();
     let _ = c.save();
     c.rectangle(112., 26., 154., 12.);
     c.clip();
-    let caption = p.caption();
-    let title = if let Some(i) = p.queue.index() {
-        format!("{}. {}", i + 1, caption)
-    } else {
-        caption
-    };
-    display(c, &title, 113, 29);
+    p.marquee(c, 113, 29, 151);
     let _ = c.restore();
     for (x, v, s) in [(111, p.kbps, "KBPS"), (150, p.khz, "KHZ")] {
         f.inset(x, 42, 18, 11, 0x080811);
@@ -223,9 +208,14 @@ pub fn player(p: &Player, c: &Context) {
             display(c, &v.to_string(), x + 3, 44);
         }
     }
-    f.label(213, 43, "MONO", 0x696981);
-    f.lit();
-    display(c, "STEREO", 237, 43);
+    for (x, label, active) in [(213, "MONO", p.mono), (237, "STEREO", !p.mono)] {
+        if active && p.state() != State::Null {
+            f.lit();
+            display(c, label, x, 43)
+        } else {
+            f.label(x, 43, label, 0x696981)
+        }
+    }
     for (x, w, t) in [(109, 66, p.vol), (179, 28, (p.balance as f64 + 1.) * 0.5)] {
         f.fill(x, 61, w, 5, 0x080815);
         f.lit();

@@ -127,18 +127,63 @@ impl App {
                 }
                 5 => y += dy,
                 6 => {
-                    if cw > 200 {
-                        cw += dx;
-                    }
-                    if y == 468 {
-                        y += dy;
-                    }
-                    if x == 404 {
-                        x += dx;
-                    }
-                    if y == 320 {
-                        ch += dy;
-                    }
+                    let media = self.now.media();
+                    let lyrics = self.now.lyrics.get();
+                    let art_height = if !media {
+                        0
+                    } else if lyrics {
+                        (h - 92) / 2
+                    } else {
+                        h - 122
+                    };
+                    let top = 60 + art_height;
+                    let show = match y {
+                        30 => {
+                            let index = (x - 6) / 85;
+                            let count = if self.svc() == YT {
+                                4
+                            } else if self.svc() == 5 {
+                                3
+                            } else {
+                                2
+                            };
+                            let slot = if index == 3 && count == 3 { 2 } else { index };
+                            let step = ((w - 12) / count).min(94);
+                            x = 6 + step * slot;
+                            cw = step - 3;
+                            index < 2 || index == 2 && count == 4 || index == 3 && count > 2
+                        }
+                        31 => {
+                            x = w - 76;
+                            lyrics && w >= 460
+                        }
+                        60 => {
+                            cw = w - 12;
+                            ch = art_height;
+                            media
+                        }
+                        269 | 295 => {
+                            y = top + 4 + (y - 269);
+                            cw = w - 18;
+                            true
+                        }
+                        320 => {
+                            y = top + 56;
+                            ch = h - 38 - y;
+                            cw = w - 12;
+                            lyrics
+                        }
+                        468 => {
+                            y = h - 32;
+                            if w < 365 && x >= 196 {
+                                cw = 48;
+                                x = if x == 196 { 196 } else { 246 };
+                            }
+                            lyrics
+                        }
+                        _ => true,
+                    };
+                    child.set_visible(show);
                 }
                 _ => {}
             }

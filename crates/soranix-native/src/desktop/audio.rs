@@ -20,7 +20,8 @@ impl Audio {
         }
         let eq = gst::ElementFactory::make("equalizer-10bands").build().ok();
         let spectrum = gst::ElementFactory::make("spectrum")
-            .property("bands", 36u32)
+            .property("bands", 256u32)
+            .property("threshold", -100i32)
             .property("interval", 80000000u64)
             .build()
             .ok();
@@ -159,4 +160,40 @@ fn local_playback_with_silent_sink() {
         )
         .unwrap();
     assert_eq!(msg.type_(), gst::MessageType::Eos);
+}
+
+// Match the classic analyzer's logarithmic spacing, release and peak hold.
+#[derive(Default)]
+pub(super) struct MiniMeter {
+    pub bars: [f32; 19],
+    pub peaks: [f32; 19],
+}
+impl MiniMeter {
+    pub fn update(&mut self, db: &[f32; 256]) {
+        let edge = |i: usize| (2. * (179_f64 / 2.).powf(i as f64 / 19.)).floor() as usize;
+        for i in 0..19 {
+            let lo = edge(i);
+            let hi = edge(i + 1).max(lo + 1);
+            let level = db[lo..hi].iter().copied().fold(-100., f32::max);
+            let target = ((level + 100.) / 70. * 255. / 230.).clamp(0., 1.);
+            self.bars[i] = target.max(self.bars[i] - 0.06);
+            self.peaks[i] = self.bars[i].max(self.peaks[i] - 0.012);
+        }
+    }
+}
+
+#[test]
+fn mini_meter_releases_peaks_more_slowly_than_bars() {
+    let mut meter = MiniMeter::default();
+    let mut db = [-100.; 256];
+    db[50] = -24.;
+    meter.update(&db);
+    let i = meter.bars.iter().position(|v| *v == 1.).unwrap();
+    assert_eq!(meter.bars.iter().filter(|v| **v > 0.).count(), 1);
+    meter.update(&[-100.; 256]);
+    assert!(meter.peaks[i] > meter.bars[i]);
+    for _ in 0..100 {
+        meter.update(&[-100.; 256])
+    }
+    assert_eq!(meter.peaks, [0.; 19]);
 }

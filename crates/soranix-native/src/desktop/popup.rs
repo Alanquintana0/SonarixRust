@@ -100,7 +100,7 @@ impl App {
                 }
             });
         }
-        if self.svc() == YT {
+        if matches!(self.svc(), 5 | YT) {
             self.item(&m, "Song comments", |a| a.comments(false));
         }
         sep(&m);
@@ -518,80 +518,6 @@ impl App {
         d.content_area().pack_start(&t.scroll, true, true, 0);
         d.connect_response(|w, _| w.close());
         d.show_all();
-    }
-    pub(super) fn comments(self: &Rc<Self>, overlay: bool) {
-        let Some(t) = self
-            .p
-            .borrow()
-            .queue
-            .current()
-            .filter(|t| t.service == YT)
-            .cloned()
-        else {
-            self.status("Play a YouTube Music track first");
-            return;
-        };
-        let a = self.clone();
-        let generation = self.play_id.get();
-        let client = self.services.client.clone();
-        self.services.task(
-            async move {
-                soranix_core::yt_comments::YtCommentsClient::new(client)
-                    .yt_comments(&t.id, None)
-                    .await
-            },
-            move |v| {
-                if overlay {
-                    if generation == a.play_id.get() {
-                        a.comments_feed.replace(
-                            v["items"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|r| r["text"].as_str())
-                                .take(50)
-                                .map(|s| s.chars().take(100).collect())
-                                .collect(),
-                        );
-                    }
-                    return;
-                }
-                let text = v["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|r| {
-                        format!(
-                            "{}\n{}",
-                            r["user"].as_str().unwrap_or(""),
-                            r["text"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let d = gtk::Dialog::with_buttons(
-                    Some("Song comments"),
-                    Some(&a.windows[0]),
-                    gtk::DialogFlags::empty(),
-                    &[("Close", gtk::ResponseType::Close)],
-                );
-                d.set_widget_name("native");
-                d.set_default_size(510, 420);
-                let sc = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-                let label = gtk::Label::new(Some(if text.is_empty() {
-                    "No public comments available"
-                } else {
-                    &text
-                }));
-                label.set_line_wrap(true);
-                label.set_max_width_chars(60);
-                label.set_selectable(true);
-                sc.add(&label);
-                d.content_area().pack_start(&sc, true, true, 0);
-                d.connect_response(|w, _| w.close());
-                d.show_all();
-            },
-        );
     }
     fn set_autostart(&self) {
         let path = autostart();

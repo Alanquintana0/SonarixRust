@@ -89,6 +89,15 @@ impl App {
             68,
             24,
         );
+        let a = self.clone();
+        put(
+            f,
+            &button("Search", move || a.search_lyrics()),
+            270,
+            468,
+            70,
+            24,
+        );
         self.set_lyrics("");
     }
     pub fn set_lyrics(&self, raw: &str) {
@@ -144,4 +153,66 @@ fn sync_tags_are_sorted_and_fractional_seconds_preserved() {
         parse("[ar:Test]\n[01:02.015][00:01.2] A\n[00:03.45] B\n[99:90] C"),
         vec![(1200, "A".into()), (3450, "B".into()), (62015, "A".into())]
     );
+}
+
+impl App {
+    fn search_lyrics(self: &Rc<Self>) {
+        let Some(t) = self.p.borrow().queue.current().cloned() else {
+            return;
+        };
+        let id = self.play_id.get();
+        let Some(args) = self.prompt_with_values(
+            "Search LRCLIB",
+            &["Song title", "Artist"],
+            false,
+            &[&t.title, &t.artist],
+        ) else {
+            return;
+        };
+        if id != self.play_id.get() {
+            return;
+        }
+        let a = self.clone();
+        let client = self.services.client.clone();
+        self.status("Searching LRCLIB…");
+        self.services.task(
+            async move {
+                super::catalog::request(
+                    client
+                        .get("https://lrclib.net/api/search")
+                        .timeout(Duration::from_secs(12))
+                        .query(&[("track_name", &args[0]), ("artist_name", &args[1])]),
+                )
+                .await
+            },
+            move |result| {
+                if id != a.play_id.get() {
+                    return;
+                }
+                let Ok(v) = result else {
+                    a.status("Could not reach LRCLIB");
+                    return;
+                };
+                let best = v
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| {
+                        let text = ["syncedLyrics", "plainLyrics"]
+                            .iter()
+                            .filter_map(|key| r[key].as_str())
+                            .find(|s| !s.trim().is_empty())?;
+                        let distance = (r["duration"].as_f64().unwrap_or_default() * 1000.0) as u64;
+                        Some((distance.abs_diff(t.dur), text))
+                    })
+                    .min_by_key(|(delta, _)| *delta);
+                if let Some((_, text)) = best {
+                    a.set_lyrics(text);
+                    a.status("Lyrics from LRCLIB")
+                } else {
+                    a.status("No lyrics found on LRCLIB")
+                }
+            },
+        );
+    }
 }

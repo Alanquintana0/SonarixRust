@@ -158,7 +158,7 @@ impl Player {
         if self.shaded {
             blit("titlebar", 27, 29, 275, 14, 0, 0);
             accent(c, self.service);
-            display(c, &self.caption(), 80, 4);
+            self.marquee(c, 80, 4, 154);
             return;
         }
         if self.classic {
@@ -205,8 +205,45 @@ impl Player {
             242,
             58,
         );
-        blit("monoster", 29, 12, 27, 12, 212, 41);
-        blit("monoster", 0, 12, 29, 12, 239, 41);
+        blit(
+            "monoster",
+            29,
+            if self.mono && self.state() != State::Null {
+                0
+            } else {
+                12
+            },
+            27,
+            12,
+            212,
+            41,
+        );
+        blit(
+            "monoster",
+            0,
+            if !self.mono && self.state() != State::Null {
+                0
+            } else {
+                12
+            },
+            29,
+            12,
+            239,
+            41,
+        );
+        if self.state() != State::Null {
+            let x = if self.mono { 225. } else { 253. };
+            let glow = cairo::RadialGradient::new(0., 0., 0., 0., 0., 1.);
+            glow.add_color_stop_rgba(0., 0.3, 1., 0.2, 0.24);
+            glow.add_color_stop_rgba(1., 0., 1., 0., 0.);
+            let _ = c.save();
+            c.translate(x, 47.);
+            c.scale(17., 7.);
+            let _ = c.set_source(&glow);
+            c.rectangle(-1., -1., 2., 2.);
+            let _ = c.fill();
+            let _ = c.restore();
+        }
         blit(
             "volume",
             0,
@@ -298,14 +335,8 @@ impl Player {
         if self.khz > 0 {
             display(c, &self.khz.to_string(), 157, 44)
         }
-        for (i, v) in self.spectrum.iter().enumerate() {
-            let h = (*v * 14.).round() as f64;
-            c.rectangle(24. + i as f64 * 2., 60. - h, 1., h.max(1.));
-        }
-        let _ = c.fill();
-        c.rectangle(111., 24., 151., 11.);
-        c.clip();
-        display(c, &self.caption(), 112, 27);
+        self.mini_spectrum(c);
+        self.marquee(c, 112, 27, 150);
     }
 }
 #[test]
@@ -432,4 +463,85 @@ pub fn load(name: &str) -> Result<Sheets, String> {
     }
     let bytes = std::fs::read(path).map_err(|_| "Cannot read skin")?;
     skin(&bytes)
+}
+
+impl Player {
+    pub fn marquee(&self, c: &cairo::Context, x: i32, y: i32, width: i32) {
+        let mut title = self.caption().replace('–', "-").to_uppercase();
+        if let Some(i) = self.queue.index() {
+            title = format!("{}. {}", i + 1, title);
+            let dur = self.queue.current().map_or(0, |t| t.dur);
+            if dur > 0 {
+                title.push_str(&format!(" ({})", super::ui::duration(dur)))
+            }
+        }
+        let _ = c.save();
+        c.rectangle(x as f64, (y - 2) as f64, width as f64, 10.);
+        c.clip();
+        c.set_font_size(8.);
+        let measure = |s: &str| -> i32 {
+            if s.chars().all(|ch| font::glyph(ch).is_some()) {
+                s.chars()
+                    .map(|ch| font::glyph(ch).unwrap().find('|').unwrap_or(3) as i32 + 1)
+                    .sum()
+            } else {
+                c.text_extents(s).map_or(1, |e| e.x_advance().ceil() as i32)
+            }
+        };
+        if measure(&title) > width {
+            title.push_str("  ***  ");
+            let len = measure(&title).max(1);
+            let start = x - (self.scroll_start.elapsed().as_millis() / 140 % len as u128) as i32;
+            for pos in [start, start + len] {
+                display(c, &title, pos, y);
+            }
+        } else {
+            display(c, &title, x, y)
+        }
+        let _ = c.restore();
+    }
+    pub fn mini_spectrum(&self, c: &cairo::Context) {
+        if self.mini_vis == 2 || self.state() == State::Null {
+            return;
+        }
+        let _ = c.save();
+        c.rectangle(24., 43., 76., 18.);
+        c.clip();
+        if self.mini_vis == 1 {
+            let wave = self.a.wave.lock().unwrap();
+            for x in 0..75 {
+                let v = wave.get(x * wave.len() / 75).copied().unwrap_or_default();
+                c.rectangle((24 + x) as f64, 52. - (v * 13.).round() as f64, 1., 1.);
+            }
+            let _ = c.fill();
+        } else {
+            let grad = cairo::LinearGradient::new(0., 44., 0., 61.);
+            for (t, r, g, b) in [
+                (0., 0.25, 0.35, 1.),
+                (0.4, 0.95, 0.6, 1.),
+                (1., 1., 0.05, 0.22),
+            ] {
+                grad.add_color_stop_rgb(t, r, g, b)
+            }
+            let _ = c.set_source(&grad);
+            for (i, b) in self.meter.bars.iter().enumerate() {
+                let h = (b * 17.).round() as f64;
+                c.rectangle(24. + i as f64 * 4., 61. - h, 3., h);
+            }
+            let _ = c.fill();
+            c.set_source_rgb(0.98, 0.85, 0.75);
+            for (i, peak) in self.meter.peaks.iter().enumerate() {
+                if *peak > 0.02 {
+                    c.rectangle(
+                        24. + i as f64 * 4.,
+                        60. - (peak * 17.).round() as f64,
+                        3.,
+                        1.,
+                    );
+                }
+            }
+            let _ = c.fill();
+        }
+        let _ = c.restore();
+    }
 }
