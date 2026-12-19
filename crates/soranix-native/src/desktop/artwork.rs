@@ -17,10 +17,37 @@ fn key(value: &str) -> String {
         .collect()
 }
 
+// Catalogs credit collaborators in different fields. Keep the original
+// metadata for display and only simplify it for artwork lookup.
+fn lead_artist(value: &str) -> &str {
+    let value = value.trim();
+    [", ", " & ", " feat. ", " ft. ", " featuring "]
+        .iter()
+        .filter_map(|separator| value.find(separator))
+        .min()
+        .map_or(value, |i| &value[..i])
+}
+
+fn song_title(value: &str) -> &str {
+    let value = value.trim();
+    if let Some((base, credit)) = value.rsplit_once(" (").or_else(|| value.rsplit_once(" [")) {
+        let credit = credit.to_ascii_lowercase();
+        if credit.ends_with([')', ']'])
+            && ["feat. ", "ft. ", "featuring "]
+                .iter()
+                .any(|prefix| credit.starts_with(prefix))
+        {
+            return base;
+        }
+    }
+    value
+}
+
 fn select(source: Catalog, rows: &[Value], t: &Track) -> Option<Url> {
     let artist = key(&t.artist);
+    let lead = key(lead_artist(&t.artist));
     let album = key(&t.album);
-    let title = key(&t.title);
+    let title = key(song_title(&t.title));
     rows.iter()
         .filter_map(|row| {
             let (who, record, song, duration, image) = match source {
@@ -39,17 +66,21 @@ fn select(source: Catalog, rows: &[Value], t: &Track) -> Option<Url> {
                     &row["artworkUrl100"],
                 ),
             };
-            if artist.is_empty() || key(who.as_str()?) != artist {
+            let who = who.as_str()?;
+            let exact_artist = key(who) == artist;
+            if artist.is_empty()
+                || (!exact_artist && (lead.is_empty() || key(lead_artist(who)) != lead))
+            {
                 return None;
             }
             let same_album = !album.is_empty() && key(record.as_str()?) == album;
-            let same_song = !title.is_empty() && key(song.as_str()?) == title;
+            let same_song = !title.is_empty() && key(song_title(song.as_str()?)) == title;
             let delta = if t.dur == 0 {
                 0
             } else {
                 duration.abs_diff(t.dur)
             };
-            if !same_album && (!same_song || delta > 5000) {
+            if !same_album && (!same_song || delta > 5000 || (!exact_artist && t.dur == 0)) {
                 return None;
             }
             let url = Url::parse(image.as_str()?).ok()?;
@@ -65,7 +96,7 @@ fn select(source: Catalog, rows: &[Value], t: &Track) -> Option<Url> {
             {
                 return None;
             }
-            Some(((!same_album, !same_song, delta), url))
+            Some(((!same_album, !same_song, !exact_artist, delta), url))
         })
         .min_by_key(|(score, _)| *score)
         .map(|(_, url)| url)
@@ -73,8 +104,8 @@ fn select(source: Catalog, rows: &[Value], t: &Track) -> Option<Url> {
 
 async fn lookup(client: &reqwest::Client, source: Catalog, t: &Track) -> Option<Vec<u8>> {
     let clean = |v: &str| v.replace('"', " ").trim().to_owned();
-    let artist = clean(&t.artist);
-    let title = clean(&t.title);
+    let artist = clean(lead_artist(&t.artist));
+    let title = clean(song_title(&t.title));
     let album = clean(&t.album);
     let (request, field) = match source {
         Catalog::Deezer => {
@@ -94,7 +125,7 @@ async fn lookup(client: &reqwest::Client, source: Catalog, t: &Track) -> Option<
         Catalog::Apple => {
             let term = format!(
                 "{artist} {}",
-                if album.is_empty() { &title } else { &album }
+                if title.is_empty() { &album } else { &title }
             );
             (
                 client.get("https://itunes.apple.com/search").query(&[
@@ -179,4 +210,26 @@ fn cover_requires_matching_music_and_trusted_image_host() {
     row["artist"]["name"] = json!("Korn");
     row["album"]["cover_big"] = json!("https://cdn-images.dzcdn.net.example.org/test.jpg");
     assert!(!matches(&row));
+}
+
+#[test]
+fn collaborator_credits_can_move_between_artist_and_title() {
+    let mut t = Track {
+        artist: "Justice, Djo, Grand Theft Auto VI".into(),
+        title: "The Night's Coming (feat. Djo)".into(),
+        album: "Grand Theft Auto VI: Original Score".into(),
+        dur: 259000,
+        ..Track::empty()
+    };
+    let deezer = json!({"artist":{"name":"Justice"},"album":{"title":t.album,"cover_big":"https://cdn-images.dzcdn.net/images/cover/test.jpg"},"title":t.title,"duration":258});
+    assert!(select(Catalog::Deezer, &[deezer], &t).is_some());
+    let apple = json!({"artistName":"Justice & Djo","trackName":"The Night's Coming","collectionName":t.album,"trackTimeMillis":258701,"artworkUrl100":"https://is1-ssl.mzstatic.com/image.jpg"});
+    let matches = |t: &Track| select(Catalog::Apple, std::slice::from_ref(&apple), t).is_some();
+    t.album.clear();
+    assert!(matches(&t));
+    t.dur = 190000;
+    assert!(!matches(&t));
+    t.dur = 259000;
+    t.title = "The Night's Coming (Live)".into();
+    assert!(!matches(&t));
 }
