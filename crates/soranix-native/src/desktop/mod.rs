@@ -490,7 +490,13 @@ impl App {
         let output = self.cfg.borrow().sink.clone();
         if matches!(
             output.as_str(),
-            "" | "autoaudiosink" | "alsasink" | "pipewiresink" | "pulsesink"
+            "" | "autoaudiosink"
+                | "alsasink"
+                | "pipewiresink"
+                | "pulsesink"
+                | "wasapi2sink"
+                | "wasapisink"
+                | "directsoundsink"
         ) {
             let sink = if output.is_empty() {
                 None

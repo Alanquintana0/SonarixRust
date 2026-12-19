@@ -294,6 +294,7 @@ impl App {
                 a.set_tray(enable)
             },
         );
+        #[cfg(target_os = "linux")]
         self.tick(
             &m,
             "Open Soranix when your computer starts",
@@ -349,6 +350,9 @@ impl App {
             ("pulsesink", "PulseAudio"),
             ("pipewiresink", "PipeWire"),
             ("alsasink", "ALSA"),
+            ("wasapi2sink", "WASAPI 2"),
+            ("wasapisink", "WASAPI"),
+            ("directsoundsink", "DirectSound"),
         ] {
             if id.is_empty() || gst::ElementFactory::find(id).is_some() {
                 self.tick(&outputs, label, cfg.sink == id, move |a| {
@@ -522,6 +526,7 @@ impl App {
         d.connect_response(|w, _| w.close());
         d.show_all();
     }
+    #[cfg(target_os = "linux")]
     fn set_autostart(&self) {
         let path = autostart();
         let result = if path.exists() {
@@ -551,6 +556,7 @@ impl App {
         }
     }
 }
+#[cfg(target_os = "linux")]
 fn autostart() -> PathBuf {
     glib::user_config_dir().join("autostart/soranix-native.desktop")
 }
@@ -574,34 +580,39 @@ impl App {
         if !self.cfg.borrow().notify {
             return;
         }
-        let (artist, title) = (t.artist.clone(), t.title.clone());
-        glib::MainContext::default().spawn_local(async move {
-            if let Ok(c) = gtk::gio::bus_get_future(gtk::gio::BusType::Session).await {
-                let args = (
-                    "Soranix",
-                    0u32,
-                    "audio-x-generic",
-                    title,
-                    glib::markup_escape_text(&artist).to_string(),
-                    Vec::<String>::new(),
-                    std::collections::HashMap::<String, glib::Variant>::new(),
-                    3500i32,
-                )
-                    .to_variant();
-                let _ = c
-                    .call_future(
-                        Some("org.freedesktop.Notifications"),
-                        "/org/freedesktop/Notifications",
-                        "org.freedesktop.Notifications",
-                        "Notify",
-                        Some(&args),
-                        None,
-                        gtk::gio::DBusCallFlags::NO_AUTO_START,
-                        1500,
+        #[cfg(target_os = "linux")]
+        {
+            let (artist, title) = (t.artist.clone(), t.title.clone());
+            glib::MainContext::default().spawn_local(async move {
+                if let Ok(c) = gtk::gio::bus_get_future(gtk::gio::BusType::Session).await {
+                    let args = (
+                        "Soranix",
+                        0u32,
+                        "audio-x-generic",
+                        title,
+                        glib::markup_escape_text(&artist).to_string(),
+                        Vec::<String>::new(),
+                        std::collections::HashMap::<String, glib::Variant>::new(),
+                        3500i32,
                     )
-                    .await;
-            }
-        });
+                        .to_variant();
+                    let _ = c
+                        .call_future(
+                            Some("org.freedesktop.Notifications"),
+                            "/org/freedesktop/Notifications",
+                            "org.freedesktop.Notifications",
+                            "Notify",
+                            Some(&args),
+                            None,
+                            gtk::gio::DBusCallFlags::NO_AUTO_START,
+                            1500,
+                        )
+                        .await;
+                }
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = t;
     }
     pub fn favorites(self: &Rc<Self>) {
         self.service(0);

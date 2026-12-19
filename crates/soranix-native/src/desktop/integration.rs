@@ -3,11 +3,14 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
+#[cfg(target_os = "linux")]
 use libappindicator::{AppIndicator, AppIndicatorStatus};
 use soranix_core::api_server::{ChannelPageAsker, LocalApiManager, API_PORT};
 pub(super) struct Desktop {
+    #[cfg(target_os = "linux")]
     tray: RefCell<Option<AppIndicator>>,
     legacy_icon: RefCell<Option<glib::Object>>,
+    #[cfg(target_os = "linux")]
     watcher: Cell<bool>,
     keys: RefCell<Option<GlobalHotKeyManager>>,
     pub api: Arc<LocalApiManager>,
@@ -29,8 +32,10 @@ impl Desktop {
             }),
         );
         Self {
+            #[cfg(target_os = "linux")]
             tray: Default::default(),
             legacy_icon: Default::default(),
+            #[cfg(target_os = "linux")]
             watcher: Cell::new(false),
             keys: Default::default(),
             api,
@@ -149,6 +154,7 @@ impl App {
         if !on {
             return;
         }
+        #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_none() {
             self.info("Global hotkeys", "Requires X11");
             return;
@@ -165,28 +171,31 @@ impl App {
         }
     }
     fn watch_tray(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        let gone = weak.clone();
-        gtk::gio::bus_watch_name(
-            gtk::gio::BusType::Session,
-            "org.kde.StatusNotifierWatcher",
-            gtk::gio::BusNameWatcherFlags::NONE,
-            move |_, _, _| {
-                if let Some(a) = weak.upgrade() {
-                    a.desktop.watcher.set(true);
-                    a.refresh_icon()
-                }
-            },
-            move |_, _| {
-                if let Some(a) = gone.upgrade() {
-                    a.desktop.watcher.set(false);
-                    a.refresh_icon();
-                    if !a.icon_available() {
-                        a.tray_lost()
+        #[cfg(target_os = "linux")]
+        {
+            let weak = Rc::downgrade(self);
+            let gone = weak.clone();
+            gtk::gio::bus_watch_name(
+                gtk::gio::BusType::Session,
+                "org.kde.StatusNotifierWatcher",
+                gtk::gio::BusNameWatcherFlags::NONE,
+                move |_, _, _| {
+                    if let Some(a) = weak.upgrade() {
+                        a.desktop.watcher.set(true);
+                        a.refresh_icon()
                     }
-                }
-            },
-        );
+                },
+                move |_, _| {
+                    if let Some(a) = gone.upgrade() {
+                        a.desktop.watcher.set(false);
+                        a.refresh_icon();
+                        if !a.icon_available() {
+                            a.tray_lost()
+                        }
+                    }
+                },
+            );
+        }
         self.refresh_icon();
     }
     fn tray_menu(self: &Rc<Self>) -> gtk::Menu {
@@ -220,36 +229,45 @@ impl App {
     fn refresh_icon(self: &Rc<Self>) {
         let on = self.cfg.borrow().tray;
         let d = &self.desktop;
-        if on && d.watcher.get() && d.tray.borrow().is_none() {
-            if std::panic::catch_unwind(|| std::sync::LazyLock::force(&libappindicator::LIB))
-                .is_ok()
-            {
-                let mut i = AppIndicator::new("soranix-native", "audio-x-generic");
-                let icon = root().join("soranix.png");
-                if soranix_core::storage::write_private_file(
-                    &icon,
-                    include_bytes!("../../assets/icons/icon-64.png"),
-                )
-                .is_ok()
+        #[cfg(target_os = "linux")]
+        let modern = {
+            if on && d.watcher.get() && d.tray.borrow().is_none() {
+                if std::panic::catch_unwind(|| std::sync::LazyLock::force(&libappindicator::LIB))
+                    .is_ok()
                 {
-                    i.set_icon_full(&icon.to_string_lossy(), "Soranix");
+                    let mut i = AppIndicator::new("soranix-native", "audio-x-generic");
+                    let icon = root().join("soranix.png");
+                    if soranix_core::storage::write_private_file(
+                        &icon,
+                        include_bytes!("../../assets/icons/icon-64.png"),
+                    )
+                    .is_ok()
+                    {
+                        i.set_icon_full(&icon.to_string_lossy(), "Soranix");
+                    }
+                    i.set_title("Soranix");
+                    i.set_menu(&mut self.tray_menu());
+                    d.tray.replace(Some(i));
                 }
-                i.set_title("Soranix");
-                i.set_menu(&mut self.tray_menu());
-                d.tray.replace(Some(i));
             }
-        }
-        let modern = on && d.watcher.get() && d.tray.borrow().is_some();
-        if let Some(i) = d.tray.borrow_mut().as_mut() {
-            i.set_status(if modern {
-                AppIndicatorStatus::Active
-            } else {
-                AppIndicatorStatus::Passive
-            })
-        }
+            let modern = on && d.watcher.get() && d.tray.borrow().is_some();
+            if let Some(i) = d.tray.borrow_mut().as_mut() {
+                i.set_status(if modern {
+                    AppIndicatorStatus::Active
+                } else {
+                    AppIndicatorStatus::Passive
+                })
+            }
+            modern
+        };
+        #[cfg(not(target_os = "linux"))]
+        let modern = false;
         let legacy = on
             && !modern
-            && gtk::gdk::Display::default().is_some_and(|d| d.type_().name().contains("X11"));
+            && gtk::gdk::Display::default().is_some_and(|d| {
+                let name = d.type_().name();
+                name.contains("X11") || name.contains("Win32")
+            });
         if legacy && d.legacy_icon.borrow().is_none() {
             if let Some(pix) = skin::decode(include_bytes!("../../assets/icons/icon-64.png"), 128) {
                 // GtkStatusIcon was omitted from gtk-rs. Register its GTK3 type on
@@ -280,7 +298,11 @@ impl App {
                 icon.connect_notify_local(Some("embedded"), move |i, _| {
                     if !i.property::<bool>("embedded") {
                         if let Some(a) = weak.upgrade() {
-                            if !a.desktop.watcher.get() {
+                            #[cfg(target_os = "linux")]
+                            let has_watcher = a.desktop.watcher.get();
+                            #[cfg(not(target_os = "linux"))]
+                            let has_watcher = false;
+                            if !has_watcher {
                                 a.tray_lost()
                             }
                         }
@@ -294,13 +316,15 @@ impl App {
         }
     }
     fn icon_available(&self) -> bool {
-        self.desktop.watcher.get() && self.desktop.tray.borrow().is_some()
-            || self
-                .desktop
-                .legacy_icon
-                .borrow()
-                .as_ref()
-                .is_some_and(|i| i.property::<bool>("embedded"))
+        #[cfg(target_os = "linux")]
+        if self.desktop.watcher.get() && self.desktop.tray.borrow().is_some() {
+            return true;
+        }
+        self.desktop
+            .legacy_icon
+            .borrow()
+            .as_ref()
+            .is_some_and(|i| i.property::<bool>("embedded"))
     }
     pub(super) fn set_tray(self: &Rc<Self>, on: bool) {
         self.cfg.borrow_mut().tray = on;
@@ -320,17 +344,19 @@ impl App {
 // Read playback roles only. Never open the microphone or change other apps' gains.
 impl App {
     fn monitor_calls(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_secs(2), move || {
-            let Some(a) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if a.cfg.borrow().duck != 0
-                && a.p.borrow().a.state == State::Playing
-                && !a.duck_check.replace(true)
-            {
-                let b = a.clone();
-                a.services.task(tokio::task::spawn_blocking(||{
+        #[cfg(target_os = "linux")]
+        {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                let Some(a) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if a.cfg.borrow().duck != 0
+                    && a.p.borrow().a.state == State::Playing
+                    && !a.duck_check.replace(true)
+                {
+                    let b = a.clone();
+                    a.services.task(tokio::task::spawn_blocking(||{
  let output=std::process::Command::new("/usr/bin/pactl").args(["-f","json","list","sink-inputs"]).output().ok()?;
  let rows:Value=serde_json::from_slice(&output.stdout).ok()?;
  Some(rows.as_array()?.iter().any(|v|v["properties"]["media.role"]=="phone"&&v["corked"]==false&&v["mute"]==false))
@@ -344,8 +370,23 @@ impl App {
  let mut p=b.p.borrow_mut();let gain=1.-f64::from(level)/100.;
  if p.attenuation!=gain{p.attenuation=gain;p.apply()}
  });
-            }
-            glib::ControlFlow::Continue
-        });
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                let Some(a) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if a.cfg.borrow().duck != 0 {
+                    a.cfg.borrow_mut().duck = 0;
+                    a.status("Call detection requires Linux PulseAudio/PipeWire");
+                }
+                glib::ControlFlow::Continue
+            });
+        }
     }
 }

@@ -318,9 +318,9 @@ pub async fn stream(id: &str) -> Option<Url> {
 pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
     let track = catalog::track(YT, &track.id)?;
     // Optional local resolver. Never read user configuration, browser cookies or playlists.
-    let bundled = std::env::current_exe()
-        .ok()?
-        .with_file_name("soranix-yt.pyz");
+    let exe_dir = std::env::current_exe().ok()?;
+    let bundled = exe_dir.with_file_name("soranix-yt.pyz");
+    #[cfg(not(target_os = "windows"))]
     let mut cmd = if bundled.is_file() && Path::new("/usr/bin/python3").is_file() {
         let mut c = tokio::process::Command::new("/usr/bin/python3");
         c.arg("-I").arg(bundled);
@@ -330,6 +330,22 @@ pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
             .into_iter()
             .find(|s| Path::new(s).is_file())?;
         tokio::process::Command::new(helper)
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let bundled_exe = exe_dir.with_file_name("yt-dlp.exe");
+        let mut c = if bundled_exe.is_file() {
+            tokio::process::Command::new(bundled_exe)
+        } else if bundled.is_file() {
+            let mut p = tokio::process::Command::new("python");
+            p.arg("-I").arg(bundled);
+            p
+        } else {
+            tokio::process::Command::new("yt-dlp")
+        };
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
     };
     cmd.kill_on_drop(true).env_remove("LD_LIBRARY_PATH").args([
         "--ignore-config",

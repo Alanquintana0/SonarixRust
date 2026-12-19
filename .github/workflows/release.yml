@@ -1,0 +1,290 @@
+name: Build & Release Soranix
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish artifacts to a GitHub Release"
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: "Release tag (leave empty to use v<Cargo.toml version>)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (MINGW64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-gtk3
+            mingw-w64-x86_64-gstreamer
+            mingw-w64-x86_64-gst-plugins-base
+            mingw-w64-x86_64-gst-plugins-good
+            mingw-w64-x86_64-gst-plugins-bad
+            mingw-w64-x86_64-gst-libav
+            mingw-w64-x86_64-glib-networking
+            mingw-w64-x86_64-ntldd
+            mingw-w64-x86_64-adwaita-icon-theme
+
+      - name: Install Rust toolchain (GNU)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test and build release binary
+        shell: msys2 {0}
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export RUSTFLAGS="-C target-feature=-crt-static"
+          cargo test --locked --workspace
+          cargo build --release --locked -p soranix-native
+
+      - name: Assemble portable Windows bundle
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          BUNDLE="dist/Soranix-${VERSION}-windows-x86_64"
+          rm -rf dist
+          mkdir -p "$BUNDLE/lib/gstreamer-1.0" \
+            "$BUNDLE/lib/gio/modules" \
+            "$BUNDLE/lib/gdk-pixbuf-2.0/2.10.0/loaders" \
+            "$BUNDLE/share/glib-2.0/schemas" \
+            "$BUNDLE/share/icons/Adwaita" \
+            "$BUNDLE/share/icons/hicolor" \
+            "$BUNDLE/etc/ssl/certs"
+
+          cp target/release/soranix-native.exe "$BUNDLE/soranix-native.exe"
+          strip "$BUNDLE/soranix-native.exe"
+
+          # Bundle yt-dlp.exe for YouTube Music playback.
+          curl -fL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" \
+            -o "$BUNDLE/yt-dlp.exe"
+
+          # GLib/GDBus helper executables.
+          for helper in gspawn-win64-helper.exe gspawn-win64-helper-console.exe gdbus.exe; do
+            if [ -f "/mingw64/bin/$helper" ]; then
+              cp "/mingw64/bin/$helper" "$BUNDLE/"
+            fi
+          done
+
+          # Runtime plugins and TLS modules.
+          cp /mingw64/lib/gstreamer-1.0/*.dll "$BUNDLE/lib/gstreamer-1.0/"
+          cp /mingw64/lib/gio/modules/*.dll "$BUNDLE/lib/gio/modules/"
+          cp /mingw64/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll "$BUNDLE/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
+          gdk-pixbuf-query-loaders \
+            | sed 's|".*/lib/gdk-pixbuf-2.0/2.10.0/loaders/\([^"]*\.dll\)"|"lib/gdk-pixbuf-2.0/2.10.0/loaders/\1"|g' \
+            > "$BUNDLE/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+
+          # Compiled GSettings schemas (required by GTK 3 file dialogs).
+          cp -r /mingw64/share/glib-2.0/schemas/* "$BUNDLE/share/glib-2.0/schemas/"
+          glib-compile-schemas "$BUNDLE/share/glib-2.0/schemas"
+
+          # Minimal icon themes.
+          cp /mingw64/share/icons/Adwaita/index.theme "$BUNDLE/share/icons/Adwaita/"
+          for dir in scalable 16x16; do
+            if [ -d "/mingw64/share/icons/Adwaita/$dir" ]; then
+              cp -r "/mingw64/share/icons/Adwaita/$dir" "$BUNDLE/share/icons/Adwaita/"
+            fi
+          done
+          if [ -d /mingw64/share/icons/hicolor ]; then
+            cp -r /mingw64/share/icons/hicolor/* "$BUNDLE/share/icons/hicolor/"
+          fi
+
+          # TLS CA bundle for HTTPS/GStreamer/soup.
+          if [ -f /mingw64/etc/ssl/certs/ca-bundle.crt ]; then
+            cp /mingw64/etc/ssl/certs/ca-bundle.crt "$BUNDLE/etc/ssl/certs/ca-bundle.crt"
+          fi
+
+          # Copy all transitive MINGW64 runtime DLL dependencies.
+          ntldd -R \
+            "$BUNDLE/soranix-native.exe" \
+            "$BUNDLE"/lib/gstreamer-1.0/*.dll \
+            "$BUNDLE"/lib/gio/modules/*.dll \
+            "$BUNDLE"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll \
+            | awk '/=>/ {print $3}' \
+            | tr '\\' '/' \
+            | grep -i '^.*mingw64/bin/.*\.dll$' \
+            | sort -fu \
+            | while IFS= read -r dll; do
+                if [ -f "$dll" ]; then
+                  cp -u "$dll" "$BUNDLE/"
+                fi
+              done
+
+          echo "ZIP_NAME=Soranix-${VERSION}-windows-x86_64.zip" >> "$GITHUB_ENV"
+          echo "BUNDLE_DIR=$BUNDLE" >> "$GITHUB_ENV"
+
+      - name: Package Windows zip archive
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "$env:BUNDLE_DIR" -DestinationPath "dist/$env:ZIP_NAME" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: soranix-windows-x86_64
+          path: dist/Soranix-*-windows-x86_64.zip
+
+  build-linux:
+    name: Build Linux AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-3-dev \
+            libgstreamer1.0-dev \
+            libayatana-appindicator3-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav \
+            squashfs-tools \
+            python3-pip \
+            curl
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test and build release binary
+        run: |
+          cargo test --locked --workspace
+          cargo build --release --locked -p soranix-native
+
+      - name: Build AppImage
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          APPDIR="$RUNNER_TEMP/Soranix.AppDir"
+          mkdir -p dist "$APPDIR/usr/bin" \
+            "$APPDIR/usr/share/applications" \
+            "$APPDIR/usr/share/icons/hicolor/64x64/apps" \
+            "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+
+          cp target/release/soranix-native "$APPDIR/usr/bin/soranix-native"
+          strip "$APPDIR/usr/bin/soranix-native"
+          chmod 755 "$APPDIR/usr/bin/soranix-native"
+
+          mkdir -p "$RUNNER_TEMP/yt-pkg"
+          pip3 install --break-system-packages --no-cache-dir --target "$RUNNER_TEMP/yt-pkg" yt-dlp
+          crates/soranix-native/tools/bundle-resolver.sh "$RUNNER_TEMP/yt-pkg" "$APPDIR/usr/bin/soranix-yt.pyz"
+
+          cp crates/soranix-native/assets/icons/icon-512.png "$APPDIR/soranix.png"
+          cp crates/soranix-native/assets/icons/icon-512.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/soranix.png"
+          cp crates/soranix-native/assets/icons/icon-64.png "$APPDIR/usr/share/icons/hicolor/64x64/apps/soranix.png"
+          ln -sf soranix.png "$APPDIR/.DirIcon"
+
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/soranix-native" "$@"
+          EOF
+          chmod 755 "$APPDIR/AppRun"
+
+          cat > "$APPDIR/soranix.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Soranix
+          Comment=Native Linux audio player built with Rust, GTK 3, and GStreamer
+          Exec=soranix-native %F
+          Icon=soranix
+          Terminal=false
+          Categories=AudioVideo;Audio;Player;
+          MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/opus;audio/webm;
+          StartupWMClass=soranix-native
+          EOF
+          cp "$APPDIR/soranix.desktop" "$APPDIR/usr/share/applications/soranix.desktop"
+
+          curl -fL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o "$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+          chmod +x "$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool-x86_64.AppImage" \
+            --appimage-extract-and-run --no-appstream \
+            "$APPDIR" "dist/Soranix-${VERSION}-x86_64.AppImage"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: soranix-linux-x86_64
+          path: dist/Soranix-*-x86_64.AppImage
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Soranix ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            release-assets/*

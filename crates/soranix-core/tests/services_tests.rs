@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
+#[cfg(unix)]
 use soranix_core::discord_rpc::{encode_frame, read_frame, DiscordRpcClient};
 use soranix_core::lastfm::{sign_params, LastFmClient};
 use soranix_core::models::{reorder_ids, MoveTarget};
@@ -18,8 +19,11 @@ use soranix_core::soundcloud::{extract_client_id_from_js, sc_card, sc_song};
 use soranix_core::storage::{detect_portable, NoopLocker, SecretLocker};
 use soranix_core::tunein::{clean_name, upgrade_https, TuneInClient};
 use soranix_core::yt_comments::{compute_sapisid_hash, parse_comment_page};
+#[cfg(unix)]
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
 #[test]
 fn test_pandora_blowfish_ecb_and_top_genres() {
@@ -258,29 +262,32 @@ async fn test_mock_pandora_tunein_lastfm_and_discord_unix_socket() {
     );
     assert!(pd.set_login("a@b.com", "pw").await.is_err());
 
-    // Mock Discord Unix socket IPC
-    let sock_dir = dir.path().join("sock");
-    fs::create_dir_all(&sock_dir).unwrap();
-    let sock_path = sock_dir.join("discord-ipc-0");
-    let u_listener = UnixListener::bind(&sock_path).unwrap();
-    let srv_task = tokio::spawn(async move {
-        let (mut stream, _) = u_listener.accept().await.unwrap();
-        let (op, hs) = read_frame(&mut stream).await.unwrap();
-        assert_eq!(op, 0);
-        assert_eq!(hs["client_id"], "12345678901234567");
-        let ready = encode_frame(1, &json!({ "cmd": "DISPATCH", "evt": "READY" }));
-        stream.write_all(&ready).await.unwrap();
-        let (op1, act) = read_frame(&mut stream).await.unwrap();
-        assert_eq!(op1, 1);
-        assert_eq!(act["cmd"], "SET_ACTIVITY");
-    });
+    #[cfg(unix)]
+    {
+        // Mock Discord Unix socket IPC
+        let sock_dir = dir.path().join("sock");
+        fs::create_dir_all(&sock_dir).unwrap();
+        let sock_path = sock_dir.join("discord-ipc-0");
+        let u_listener = UnixListener::bind(&sock_path).unwrap();
+        let srv_task = tokio::spawn(async move {
+            let (mut stream, _) = u_listener.accept().await.unwrap();
+            let (op, hs) = read_frame(&mut stream).await.unwrap();
+            assert_eq!(op, 0);
+            assert_eq!(hs["client_id"], "12345678901234567");
+            let ready = encode_frame(1, &json!({ "cmd": "DISPATCH", "evt": "READY" }));
+            stream.write_all(&ready).await.unwrap();
+            let (op1, act) = read_frame(&mut stream).await.unwrap();
+            assert_eq!(op1, 1);
+            assert_eq!(act["cmd"], "SET_ACTIVITY");
+        });
 
-    let dc = DiscordRpcClient::with_pipe_dir(sock_dir);
-    assert_eq!(dc.set_activity("bad", None).await, "bad-id");
-    let res = dc
-        .set_activity("12345678901234567", Some(json!({ "details": "Listening" })))
-        .await;
-    assert_eq!(res, "ok");
-    srv_task.await.unwrap();
-    assert_eq!(dc.set_activity("", None).await, "off");
+        let dc = DiscordRpcClient::with_pipe_dir(sock_dir);
+        assert_eq!(dc.set_activity("bad", None).await, "bad-id");
+        let res = dc
+            .set_activity("12345678901234567", Some(json!({ "details": "Listening" })))
+            .await;
+        assert_eq!(res, "ok");
+        srv_task.await.unwrap();
+        assert_eq!(dc.set_activity("", None).await, "off");
+    }
 }
