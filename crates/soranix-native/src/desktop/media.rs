@@ -159,6 +159,29 @@ async fn send(player: External, action: &str, seek: Option<f64>) -> bool {
         .await
         .is_some()
 }
+pub async fn has_mpris_spotify() -> bool {
+    let Ok(c) = gio::bus_get_future(gio::BusType::Session).await else {
+        return false;
+    };
+    let Some(r) = call(
+        &c,
+        "org.freedesktop.DBus",
+        "org.freedesktop.DBus",
+        "ListNames",
+        None,
+    )
+    .await
+    else {
+        return false;
+    };
+    r.try_child_value(0)
+        .and_then(|v| v.get::<Vec<String>>())
+        .is_some_and(|names| {
+            names
+                .iter()
+                .any(|s| s.starts_with("org.mpris.MediaPlayer2.spotify"))
+        })
+}
 impl App {
     pub fn external_command(self: &Rc<Self>, action: &'static str, seek: Option<f64>) -> bool {
         let Some(player) = self.p.borrow().external.clone() else {
@@ -183,6 +206,52 @@ impl App {
             }
         });
         true
+    }
+    pub fn attach_external_mpris(self: &Rc<Self>, track: Track) {
+        let a = self.clone();
+        let id = self.play_id.get();
+        glib::MainContext::default().spawn_local(async move {
+            let Ok(c) = gio::bus_get_future(gio::BusType::Session).await else {
+                return;
+            };
+            let mut player = None;
+            for _ in 0..10 {
+                if a.play_id.get() != id {
+                    return;
+                }
+                player = find(&c, &track).await;
+                if player.is_some() {
+                    break;
+                }
+                glib::timeout_future(Duration::from_secs(1)).await;
+            }
+            if a.play_id.get() != id {
+                return;
+            }
+            let Some(mut current) = player else {
+                return;
+            };
+            let bus = current.bus.clone();
+            a.song.set_text(&current.track.title);
+            a.artist.set_text(&current.track.artist);
+            while a.play_id.get() == id {
+                a.p.borrow_mut().external = Some(current);
+                a.views[0].queue_draw();
+                a.views[2].queue_draw();
+                glib::timeout_future(Duration::from_secs(1)).await;
+                if a.play_id.get() != id {
+                    return;
+                }
+                let Some(next) = read(&c, &bus, &track).await else {
+                    if a.play_id.get() == id {
+                        a.p.borrow_mut().external = None;
+                        a.redraw();
+                    }
+                    return;
+                };
+                current = next;
+            }
+        });
     }
     pub fn open_external(self: &Rc<Self>, track: Track) {
         let a = self.clone();
@@ -267,8 +336,11 @@ impl App {
         });
     }
 }
-#[test]
-fn only_controls_matching_track() {
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_controls_matching_track() {
     let t = catalog::link("https://youtu.be/abcdefghijk").unwrap();
     let tags = Dict::from([
         ("xesam:url".into(), t.uri.as_str().to_variant()),
@@ -281,4 +353,5 @@ fn only_controls_matching_track() {
     assert_eq!(metadata(&t, "test", &props).unwrap().len, 12345000);
     let different = catalog::link("https://youtu.be/ABCDEFGHIJK").unwrap();
     assert!(metadata(&different, "test", &props).is_none());
+}
 }

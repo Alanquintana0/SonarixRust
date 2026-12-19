@@ -395,7 +395,7 @@ impl App {
                     .await
                     .unwrap_or_default();
                 }
-                let artwork = if matches!(t.service, 1 | 2 | 5 | 6 | YT) {
+                let artwork = if matches!(t.service, 1 | 2 | 5 | 6 | YT | SP) {
                     s.cover(&t).await
                 } else {
                     None
