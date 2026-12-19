@@ -127,6 +127,10 @@ impl App {
                 }
                 5 => y += dy,
                 6 => {
+                    // GEN draws 11 pixels on the left and 8 on the right.
+                    // Keep both toolbars and the content inside the wider rail.
+                    const INSET: i32 = 15;
+                    let inner = w - 2 * INSET;
                     let media = self.now.media();
                     let lyrics = self.now.lyrics.get();
                     let art_height = if !media {
@@ -148,38 +152,51 @@ impl App {
                                 2
                             };
                             let slot = if index == 3 && count == 3 { 2 } else { index };
-                            let step = ((w - 12 - if w >= 460 { 72 } else { 0 }) / count).min(94);
-                            x = 6 + step * slot;
+                            let step = ((inner - if w >= 460 { 72 } else { 0 }) / count).min(94);
+                            x = INSET + step * slot;
                             cw = step - 3;
                             index < 2 || index == 2 && count == 4 || index == 3 && count > 2
                         }
                         31 => {
-                            x = w - 76;
+                            x = w - INSET - cw;
                             lyrics && w >= 460
                         }
                         60 => {
-                            cw = w - 12;
+                            x = INSET;
+                            cw = inner;
                             ch = art_height;
                             media
                         }
                         269 | 295 => {
                             y = top + 4 + (y - 269);
-                            cw = w - 18;
+                            x = INSET + 2;
+                            cw = inner - 4;
                             true
                         }
                         320 => {
                             y = top + 56;
                             ch = h - 46 - y;
-                            cw = w - 12;
+                            x = INSET;
+                            cw = inner;
                             lyrics
                         }
                         468 => {
                             y = h - 42;
                             ch = 23;
-                            if w < 365 && x >= 196 {
-                                cw = 46;
-                                x = if x == 196 { 194 } else { 242 };
-                            }
+                            let (offset, width) = if inner < 334 {
+                                match x {
+                                    6 => (0, 26),
+                                    41 => (29, 48),
+                                    101 => (80, 44),
+                                    160 => (127, 26),
+                                    196 => (156, 54),
+                                    _ => (213, 55),
+                                }
+                            } else {
+                                (x - 6, cw)
+                            };
+                            x = INSET + offset;
+                            cw = width;
                             lyrics
                         }
                         _ => true,
