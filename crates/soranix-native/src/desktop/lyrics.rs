@@ -5,6 +5,13 @@ pub struct Timing {
     lines: RefCell<Vec<(i64, String)>>,
     current: Cell<Option<usize>>,
     offset: Cell<i32>,
+    fill: Cell<usize>,
+    transition: Cell<u8>,
+    center: Cell<i32>,
+    previous: Cell<i32>,
+    pub(super) revision: Cell<u64>,
+    pub(super) scroll: RefCell<Option<gtk::Adjustment>>,
+    timer: RefCell<Option<gtk::TickCallbackId>>,
 
     badge: gtk::Label,
     delay: gtk::Label,
@@ -61,6 +68,7 @@ impl App {
     }
     pub(super) fn apply_lyrics_theme(&self) {
         let name = self.lyrics_theme();
+        self.timing.fill.set(usize::MAX);
         self.lyrics_text
             .set_widget_name(if name == "Default" { "lyrics" } else { name });
     }
@@ -128,8 +136,12 @@ impl App {
         self.apply_lyrics_theme();
         self.set_lyrics("");
     }
-    pub fn set_lyrics(&self, raw: &str) {
+    pub fn set_lyrics(self: &Rc<Self>, raw: &str) {
+        if let Some(timer) = self.timing.timer.take() {
+            timer.remove();
+        }
         let t = &self.timing;
+        t.revision.set(t.revision.get().wrapping_add(1));
         let lines = parse(raw);
         t.current.set(None);
         t.offset.set(0);
@@ -143,6 +155,17 @@ impl App {
             });
         } else {
             t.badge.set_text("SYNCED");
+            let weak = Rc::downgrade(self);
+            t.timer
+                .replace(Some(self.lyrics_text.add_tick_callback(move |_, _| {
+                    let Some(app) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if app.lyrics_text.is_mapped() && app.p.borrow().state() == State::Playing {
+                        app.tick_lyrics();
+                    }
+                    glib::ControlFlow::Continue
+                })));
         }
         t.lines.replace(lines);
         self.tick_lyrics();
@@ -153,28 +176,199 @@ impl App {
         if lines.is_empty() {
             return;
         }
-        let delay = t.offset.get();
-        let ms = (self.p.borrow().a.time().0 / 1_000_000) as i64 + delay as i64;
+        let ms = (self.p.borrow().time().0 / 1_000_000) as i64 + i64::from(t.offset.get());
         let idx = lines.partition_point(|l| l.0 <= ms);
-        if t.current.replace(Some(idx)) == Some(idx) {
-            return;
+        let (start, text) = idx
+            .checked_sub(1)
+            .map(|i| (lines[i].0, lines[i].1.as_str()))
+            .unwrap_or((0, "● ● ●"));
+        let elapsed = (ms - start).max(0);
+        let gap = lines.get(idx).map(|l| l.0 - start);
+        let fill = fill_index(text, elapsed, gap);
+        let changed = t.current.replace(Some(idx)) != Some(idx);
+        let phase = if idx == 0 {
+            1.0
+        } else {
+            transition(elapsed, gap)
+        };
+        let fade = (phase * 100.).round() as u8;
+        let fading = t.transition.replace(fade) != fade;
+        if t.fill.replace(fill) != fill || changed || fading {
+            let ink = self
+                .lyrics_text
+                .style_context()
+                .color(gtk::StateFlags::NORMAL);
+            let paper = self.lyrics_theme() == "Paper";
+            let highlight = |amount: f64| {
+                let channel = |v: f64| {
+                    let target = if paper { 0.0 } else { 1.0 };
+                    ((v + (target - v) * amount * 0.4) * 255.).round() as u8
+                };
+                format!(
+                    "#{:02x}{:02x}{:02x}",
+                    channel(ink.red()),
+                    channel(ink.green()),
+                    channel(ink.blue())
+                )
+            };
+            let lit_color = highlight(1.);
+            let previous_color = highlight(1. - phase);
+            // Keep a bounded window of lines, including padding at both ends.
+            let mut markup = String::new();
+            let mut bytes = 0;
+            for row in -6..=6 {
+                let line = idx as isize + row;
+                let value = if line == 0 {
+                    "● ● ●"
+                } else {
+                    lines.get((line - 1) as usize).map_or("", |l| l.1.as_str())
+                };
+                if row == -1 {
+                    t.previous.set(bytes);
+                }
+                if row == 0 {
+                    t.center.set(bytes);
+                }
+                // Cross-fade both lines while the viewport travels between them.
+                let (alpha, emphasis) = match row {
+                    -1 => (100 - (fade * 2 / 5) * 2, 100 - fade),
+                    0 => (90 + fade / 10, fade),
+                    1 => (50 + fade * 2 / 5, 0),
+                    n if n < 0 => (18, 0),
+                    _ => (48, 0),
+                };
+                let size = 100 + emphasis / 7;
+                let weight = 400 + u16::from(emphasis) * 3;
+                let split = if row == 0 {
+                    fill
+                } else if row == -1 && fade < 100 {
+                    value.len()
+                } else {
+                    0
+                };
+                let lit_color = if row == -1 {
+                    &previous_color
+                } else {
+                    &lit_color
+                };
+                let (lit, rest) = value.split_at(split);
+                markup.push_str(&format!(
+                    r#"<span size="{size}%" weight="{weight}" alpha="{alpha}%"><span foreground="{lit_color}">{}</span>{}</span>"#,
+                    glib::markup_escape_text(lit), glib::markup_escape_text(rest)
+                ));
+                // A shorter spacer keeps the line pitch near the original 28px.
+                markup.push_str("\n<span size=\"65%\"> </span>\n");
+                bytes += value.len() as i32 + 3;
+            }
+            self.lyrics_text.set_markup(&markup);
         }
-        let mut buffer = String::new();
-        for j in [idx.checked_sub(2), idx.checked_sub(1), Some(idx)] {
-            let active = j.is_some() && j == idx.checked_sub(1);
-            let txt = j.and_then(|i| lines.get(i)).map_or("", |l| l.1.as_str());
-            let size = if active { "large" } else { "medium" };
-            let weight = if active { "bold" } else { "normal" };
-            let alpha = if active { "100%" } else { "60%" };
-            buffer.push_str(&format!(
-                r#"<span size="{size}" weight="{weight}" alpha="{alpha}">{}</span>"#,
-                glib::markup_escape_text(txt)
-            ));
-            buffer.push('\n');
+        if let (Some(adj), Some(layout)) = (t.scroll.borrow().as_ref(), self.lyrics_text.layout()) {
+            let middle = |index| {
+                let pos = layout.index_to_pos(index);
+                (pos.y() + pos.height() / 2) as f64 / gtk::pango::SCALE as f64
+            };
+            // The text window shifts by one row at each timestamp. Start at the
+            // previous line's new location and ease to the current line.
+            let mut y = middle(t.center.get());
+            if phase < 1.0 {
+                y += (middle(t.previous.get()) - y) * (1.0 - phase);
+            }
+            let target = y + self.lyrics_text.layout_offsets().1 as f64 - adj.page_size() / 2.;
+            if (target - adj.value()).abs() > 0.5 {
+                adj.set_value(target);
+            }
         }
-        self.lyrics_text.set_markup(buffer.trim_end_matches('\n'));
     }
 }
+
+impl Timing {
+    pub(super) fn active_line(&self) -> Option<String> {
+        let i = self.current.get()?.checked_sub(1)?;
+        Some(self.lines.borrow().get(i)?.1.clone())
+    }
+}
+
+// Ease in and out, finishing before the next timestamp even in fast passages.
+fn transition(elapsed: i64, gap: Option<i64>) -> f64 {
+    let duration = gap.unwrap_or(560).clamp(1, 560);
+    let x = (elapsed as f64 / duration as f64).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+#[test]
+fn transition_is_gentle_and_finishes_before_the_next_line() {
+    assert_eq!(transition(0, None), 0.);
+    assert!(transition(40, None) < 0.02);
+    assert_eq!(transition(280, None), 0.5);
+    assert_eq!(transition(200, Some(200)), 1.);
+}
+
+// Like the original player, estimate progress within a line without stretching
+// short phrases across instrumental gaps. Split only at UTF-8 boundaries.
+fn fill_index(text: &str, elapsed: i64, gap: Option<i64>) -> usize {
+    let count = text.chars().filter(|c| !c.is_whitespace()).count() as i64;
+    let duration = (85 * count).max(1200).min(gap.unwrap_or(i64::MAX)).max(1);
+    if elapsed >= duration {
+        return text.len();
+    }
+    text.char_indices()
+        .filter(|(_, c)| !c.is_whitespace())
+        .nth((elapsed * count / duration) as usize)
+        .map_or(text.len(), |(i, _)| i)
+}
+
+pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track) -> String {
+    let mut plain = String::new();
+    if !t.artist.trim().is_empty() && !t.title.trim().is_empty() {
+        let request = client
+            .get("https://lrclib.net/api/search")
+            .timeout(Duration::from_secs(6))
+            .query(&[("track_name", &t.title), ("artist_name", &t.artist)]);
+        if let Ok(Value::Array(rows)) = catalog::request(request).await {
+            let best = rows
+                .iter()
+                .filter(|r| {
+                    r["trackName"]
+                        .as_str()
+                        .is_some_and(|s| s.trim().eq_ignore_ascii_case(t.title.trim()))
+                })
+                .filter_map(|r| {
+                    let delta = (r["duration"].as_f64()? * 1000.) as u64;
+                    let delta = delta.abs_diff(t.dur);
+                    if t.dur > 0 && delta > 5000 {
+                        return None;
+                    }
+                    let sync = r["syncedLyrics"].as_str().unwrap_or_default();
+                    let timed = !parse(sync).is_empty();
+                    let value = if timed {
+                        sync
+                    } else {
+                        r["plainLyrics"].as_str()?
+                    };
+                    Some((!timed, delta, value))
+                })
+                .min_by_key(|&(plain, delta, _)| (plain, delta));
+            if let Some((false, _, text)) = best {
+                return text.into();
+            }
+            if let Some((_, _, text)) = best {
+                plain = text.into()
+            }
+        }
+    }
+    if t.service == YT && plain.is_empty() {
+        return ytm::lyrics(&t.id).await.unwrap_or_default();
+    }
+    plain
+}
+
+#[test]
+fn fill_respects_multibyte_text_and_next_line() {
+    assert_eq!(fill_index("á bc", 300, Some(900)), 3);
+    assert_eq!(fill_index("á bc", 900, Some(900)), 5);
+    assert_eq!(fill_index("test", 1200, Some(10000)), 4);
+}
+
 #[test]
 fn sync_tags_are_sorted_and_fractional_seconds_preserved() {
     assert_eq!(
@@ -233,7 +427,7 @@ impl App {
                         let distance = (r["duration"].as_f64().unwrap_or_default() * 1000.0) as u64;
                         Some((distance.abs_diff(t.dur), text))
                     })
-                    .min_by_key(|(delta, _)| *delta);
+                    .min_by_key(|(delta, text)| (*delta > 5000, parse(text).is_empty(), *delta));
                 if let Some((_, text)) = best {
                     a.set_lyrics(text);
                     a.status("Lyrics from LRCLIB")

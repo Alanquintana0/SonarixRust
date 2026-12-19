@@ -480,14 +480,8 @@ impl App {
             let _ = c.restore();
         };
         if cfg.overlay_lyrics {
-            if let Some(line) = self
-                .lyrics_text
-                .text()
-                .lines()
-                .nth(1)
-                .filter(|s| !s.is_empty())
-            {
-                overlay(line, h as f64 - 48.)
+            if let Some(line) = self.timing.active_line() {
+                overlay(&line, h as f64 - 48.)
             }
         }
         if cfg.overlay_comments {

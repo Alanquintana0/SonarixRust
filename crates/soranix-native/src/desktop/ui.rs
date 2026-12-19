@@ -466,12 +466,20 @@ impl App {
             });
             let v = &self.views[i];
             let fixed = gtk::Fixed::new();
+            let mut input = v.clone();
             if i == 6 {
                 // Only the skinned frame sets the window size. Long titles and lyrics
                 // must never increase the top-level requisition beyond the drawn frame.
                 let overlay = gtk::Overlay::new();
                 overlay.add(v);
                 overlay.add_overlay(&fixed);
+                // The controls overlay owns the input window above the frame.
+                // Put a transparent title strip above it for the shared drag/X handlers.
+                input = gtk::DrawingArea::new();
+                input.set_valign(gtk::Align::Start);
+                input.set_height_request(26);
+                input.set_app_paintable(true);
+                overlay.add_overlay(&input);
                 w.add(&overlay);
             } else {
                 fixed.put(v, 0, 0);
@@ -566,6 +574,7 @@ impl App {
             if matches!(i, 0 | 2 | 3 | 5 | 6) {
                 self.install_grip(i, &fixed);
             }
+            let v = &input;
             v.add_events(
                 gtk::gdk::EventMask::BUTTON_PRESS_MASK
                     | gtk::gdk::EventMask::BUTTON_RELEASE_MASK

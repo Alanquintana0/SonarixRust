@@ -19,6 +19,18 @@ fn configure_windows_runtime() {
     } else {
         dir
     };
+    // The packaged Fontconfig configuration includes our fallback fonts.
+    if prefix.join("etc/fonts/fonts.conf").is_file()
+        && std::env::var_os("PANGOCAIRO_BACKEND").is_none()
+    {
+        // Pango reads UCRT's getenv cache, separate from the Win32 environment.
+        #[link(name = "ucrtbase")]
+        extern "C" {
+            fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
+        }
+        // Both strings are static and NUL-terminated, before GTK starts threads.
+        unsafe { _putenv_s(c"PANGOCAIRO_BACKEND".as_ptr(), c"fc".as_ptr()) };
+    }
     for (var, rel, is_dir) in [
         ("GST_PLUGIN_PATH_1_0", "lib/gstreamer-1.0", true),
         ("GIO_EXTRA_MODULES", "lib/gio/modules", true),

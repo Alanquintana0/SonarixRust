@@ -147,6 +147,12 @@ impl Default for Settings {
     }
 }
 fn root() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("SORANIX_PORTABLE_DIR").map(PathBuf::from) {
+        if dir.is_absolute() {
+            return dir.join("Soranix Data");
+        }
+    }
     glib::user_config_dir().join("soranix-native")
 }
 fn config() -> PathBuf {

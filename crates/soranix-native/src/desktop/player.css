@@ -97,7 +97,8 @@ window#native.csd decoration,
 }
 #native #now-panel button.silver { padding:0; }
 #native #filters button.silver {padding:0 10px; font:11px Arial,sans-serif;min-height:21px;}
-#native #lyrics {font: 14px Arial,sans-serif; background:#000;}
+#native #now-panel scrolledwindow {border:1px solid #06060a;border-radius:6px;background:#0c0d12;}
+#native #lyrics {font:14px Arial,sans-serif;background:#0c0d12;border-radius:5px;text-shadow:0 0 4px alpha(ACCENT,0.25);}
 #native #song {font: bold 15px Arial,sans-serif;}
 #native #artist {font: 13px Arial,sans-serif;}
 #native #comments-alt, #native #comments-alt viewport {background:#202033;color:#ffffff;}

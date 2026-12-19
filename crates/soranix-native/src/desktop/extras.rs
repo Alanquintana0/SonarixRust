@@ -325,6 +325,7 @@ impl App {
         self.lyrics_text.set_justify(gtk::Justification::Center);
         self.lyrics_text.set_widget_name("lyrics");
         scroll.set_policy(gtk::PolicyType::External, gtk::PolicyType::Automatic);
+        self.timing.scroll.replace(Some(scroll.vadjustment()));
         scroll.add(&self.lyrics_text);
         put(f, &scroll, 6, 320, 468, 142);
         self.timing_controls(f);
@@ -353,6 +354,7 @@ impl App {
         self.now.picture.take();
         self.cover.queue_draw();
         self.set_lyrics("Loading…");
+        let revision = self.timing.revision.get();
         let weak = Rc::downgrade(self);
         let id = self.play_id.get();
         let s = self.services.clone();
@@ -381,8 +383,9 @@ impl App {
                 } else {
                     None
                 };
-                if t.service == YT {
-                    return (ytm::lyrics(&t.id).await.unwrap_or_default(), artwork);
+                if matches!(t.service, YT | SP | 5) {
+                    let text = lyrics::public_lyrics(&s.client, &t).await;
+                    return (text, artwork);
                 }
                 if matches!(t.service, 1 | 2) {
                     if let Ok(v) = s.dispatch(t.service, "lyrics", vec![json!(t.id)]).await {
@@ -408,7 +411,9 @@ impl App {
                         .picture
                         .replace(pic.and_then(|b| skin::decode(&b, 4096)));
                     a.cover.queue_draw();
-                    a.set_lyrics(&lyrics);
+                    if a.timing.revision.get() == revision {
+                        a.set_lyrics(&lyrics);
+                    }
                 }
             },
         )
