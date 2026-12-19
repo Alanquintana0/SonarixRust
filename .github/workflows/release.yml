@@ -30,37 +30,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up MSYS2 (MINGW64)
+      - name: Set up MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-gtk3
-            mingw-w64-x86_64-gstreamer
-            mingw-w64-x86_64-gst-plugins-base
-            mingw-w64-x86_64-gst-plugins-good
-            mingw-w64-x86_64-gst-plugins-bad
-            mingw-w64-x86_64-gst-libav
-            mingw-w64-x86_64-glib-networking
-            mingw-w64-x86_64-ntldd
-            mingw-w64-x86_64-adwaita-icon-theme
-
-      - name: Install Rust toolchain (GNU)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable-x86_64-pc-windows-gnu
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-glib-networking
+            mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
 
       - name: Test and build release binary
         shell: msys2 {0}
         run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          export RUSTFLAGS="-C target-feature=-crt-static"
+          which rustc cargo
+          rustc -vV
           cargo test --locked --workspace
           cargo build --release --locked -p soranix-native
 
@@ -88,40 +81,40 @@ jobs:
 
           # GLib/GDBus helper executables.
           for helper in gspawn-win64-helper.exe gspawn-win64-helper-console.exe gdbus.exe; do
-            if [ -f "/mingw64/bin/$helper" ]; then
-              cp "/mingw64/bin/$helper" "$BUNDLE/"
+            if [ -f "/ucrt64/bin/$helper" ]; then
+              cp "/ucrt64/bin/$helper" "$BUNDLE/"
             fi
           done
 
           # Runtime plugins and TLS modules.
-          cp /mingw64/lib/gstreamer-1.0/*.dll "$BUNDLE/lib/gstreamer-1.0/"
-          cp /mingw64/lib/gio/modules/*.dll "$BUNDLE/lib/gio/modules/"
-          cp /mingw64/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll "$BUNDLE/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
+          cp /ucrt64/lib/gstreamer-1.0/*.dll "$BUNDLE/lib/gstreamer-1.0/"
+          cp /ucrt64/lib/gio/modules/*.dll "$BUNDLE/lib/gio/modules/"
+          cp /ucrt64/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll "$BUNDLE/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
           gdk-pixbuf-query-loaders \
             | sed 's|".*/lib/gdk-pixbuf-2.0/2.10.0/loaders/\([^"]*\.dll\)"|"lib/gdk-pixbuf-2.0/2.10.0/loaders/\1"|g' \
             > "$BUNDLE/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
 
           # Compiled GSettings schemas (required by GTK 3 file dialogs).
-          cp -r /mingw64/share/glib-2.0/schemas/* "$BUNDLE/share/glib-2.0/schemas/"
+          cp -r /ucrt64/share/glib-2.0/schemas/* "$BUNDLE/share/glib-2.0/schemas/"
           glib-compile-schemas "$BUNDLE/share/glib-2.0/schemas"
 
           # Minimal icon themes.
-          cp /mingw64/share/icons/Adwaita/index.theme "$BUNDLE/share/icons/Adwaita/"
+          cp /ucrt64/share/icons/Adwaita/index.theme "$BUNDLE/share/icons/Adwaita/"
           for dir in scalable 16x16; do
-            if [ -d "/mingw64/share/icons/Adwaita/$dir" ]; then
-              cp -r "/mingw64/share/icons/Adwaita/$dir" "$BUNDLE/share/icons/Adwaita/"
+            if [ -d "/ucrt64/share/icons/Adwaita/$dir" ]; then
+              cp -r "/ucrt64/share/icons/Adwaita/$dir" "$BUNDLE/share/icons/Adwaita/"
             fi
           done
-          if [ -d /mingw64/share/icons/hicolor ]; then
-            cp -r /mingw64/share/icons/hicolor/* "$BUNDLE/share/icons/hicolor/"
+          if [ -d /ucrt64/share/icons/hicolor ]; then
+            cp -r /ucrt64/share/icons/hicolor/* "$BUNDLE/share/icons/hicolor/"
           fi
 
           # TLS CA bundle for HTTPS/GStreamer/soup.
-          if [ -f /mingw64/etc/ssl/certs/ca-bundle.crt ]; then
-            cp /mingw64/etc/ssl/certs/ca-bundle.crt "$BUNDLE/etc/ssl/certs/ca-bundle.crt"
+          if [ -f /ucrt64/etc/ssl/certs/ca-bundle.crt ]; then
+            cp /ucrt64/etc/ssl/certs/ca-bundle.crt "$BUNDLE/etc/ssl/certs/ca-bundle.crt"
           fi
 
-          # Copy all transitive MINGW64 runtime DLL dependencies.
+          # Copy all transitive UCRT64 runtime DLL dependencies.
           ntldd -R \
             "$BUNDLE/soranix-native.exe" \
             "$BUNDLE"/lib/gstreamer-1.0/*.dll \
@@ -129,7 +122,7 @@ jobs:
             "$BUNDLE"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll \
             | awk '/=>/ {print $3}' \
             | tr '\\' '/' \
-            | grep -i '^.*mingw64/bin/.*\.dll$' \
+            | grep -i '^.*ucrt64/bin/.*\.dll$' \
             | sort -fu \
             | while IFS= read -r dll; do
                 if [ -f "$dll" ]; then
