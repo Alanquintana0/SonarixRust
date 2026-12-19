@@ -175,6 +175,7 @@ pub fn workarea() -> gtk::gdk::Rectangle {
 }
 impl App {
     pub fn theme(&self) {
+        self.apply_lyrics_theme();
         let p = self.p.borrow();
         let sample = |x, default: &str| {
             skin::pixel(&p.art, "genex", x, 0)

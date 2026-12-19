@@ -55,7 +55,6 @@
 #native #status {color:#aaacc8;}
 #native #sidebar #status {color:ACCENT;}
 #native #timer {background:#0a0b14;color:ACCENT;font:12px monospace;}
-#native #lyrics-alt {background:#141522;color:#efeff8;font-size:18px;}
 #native #covers,#native #covers flowboxchild {background:FIELD;padding:2px;}
 #native #covers #card {background:FIELD; border:0; padding:4px;}
 #native #covers #card:hover {background:SELECTED;}
@@ -97,3 +96,13 @@
 }
 #native button#service-choice:hover {background:#e6f4ff;}
 #native button#service-choice:active {border-color:#525868 #f7fdff #f7fdff #525868;}
+#native #Player {background:#000;color:ACCENT;font:bold 13px monospace;text-shadow:0 0 4px ACCENT;}
+#native #Sunset {background:linear-gradient(#140b24,#2b1240 45%,#4a1a3c 80%,#5e233c);color:#ffcf94;font:italic 15px Georgia,serif;}
+#native #Neon {background:linear-gradient(#0d0221,#1a0b3d 55%,#2d0b4e);color:#ff6ec7;font:bold 14px sans-serif;text-shadow:0 0 6px #ff00aa;}
+#native #Paper {background:repeating-linear-gradient(#f4ecd8 0px,#f4ecd8 27px,#e6d9bb 27px,#e6d9bb 28px);color:#49341f;font:15px Georgia,serif;}
+#native #Ocean {background:linear-gradient(#021526,#03305a 55%,#065a82);color:#9aeaff;font:15px sans-serif;}
+#native #Amber {background:#120b02;color:#ffb000;font:bold 13px monospace;text-shadow:0 0 4px #b87000;}
+#native #Karaoke {background:linear-gradient(#000814,#001d3d);color:#ffec38;font:900 16px Arial,sans-serif;text-shadow:1px 2px #000;}
+#native #Clean {background:#121212;color:white;font:600 16px sans-serif;}
+#native #Fire {background:linear-gradient(#080200,#1a0500 55%,#3a0a00);color:#ffcf65;font:bold 15px sans-serif;text-shadow:0 0 5px #ff4300;}
+#native #Skin {background:FIELD;color:LABEL;font:bold 14px sans-serif;}

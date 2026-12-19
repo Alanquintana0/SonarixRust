@@ -11,7 +11,7 @@ pub fn add(m: &Menu, label: &str, f: impl Fn() + 'static) {
     b.connect_activate(move |_| f());
     m.append(&b);
 }
-fn check(m: &Menu, label: &str, on: bool, f: impl Fn() + 'static) {
+pub(super) fn check(m: &Menu, label: &str, on: bool, f: impl Fn() + 'static) {
     let b = gtk::CheckMenuItem::with_label(label);
     b.set_active(on);
     b.connect_activate(move |_| f());

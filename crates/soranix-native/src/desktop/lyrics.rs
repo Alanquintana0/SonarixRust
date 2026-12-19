@@ -5,7 +5,7 @@ pub struct Timing {
     lines: RefCell<Vec<(i64, String)>>,
     current: Cell<Option<usize>>,
     offset: Cell<i32>,
-    dark: Cell<bool>,
+
     badge: gtk::Label,
     delay: gtk::Label,
 }
@@ -47,7 +47,24 @@ fn parse(raw: &str) -> Vec<(i64, String)> {
     lines.sort_by_key(|l| l.0);
     lines
 }
+const THEMES: [&str; 11] = [
+    "Default", "Player", "Sunset", "Neon", "Paper", "Ocean", "Amber", "Karaoke", "Clean", "Fire",
+    "Skin",
+];
 impl App {
+    fn lyrics_theme(&self) -> &'static str {
+        let cfg = self.cfg.borrow();
+        THEMES
+            .into_iter()
+            .find(|name| *name == cfg.lyrics_theme && (*name != "Skin" || !self.p.borrow().classic))
+            .unwrap_or("Default")
+    }
+    pub(super) fn apply_lyrics_theme(&self) {
+        let name = self.lyrics_theme();
+        self.lyrics_text
+            .set_widget_name(if name == "Default" { "lyrics" } else { name });
+    }
+
     pub fn timing_controls(self: &Rc<Self>, f: &gtk::Fixed) {
         let t = &self.timing;
         for l in [&t.badge, &t.delay] {
@@ -79,10 +96,20 @@ impl App {
         put(
             f,
             &button("Theme", move || {
-                let t = &a.timing;
-                t.dark.set(!t.dark.get());
-                a.lyrics_text
-                    .set_widget_name(if t.dark.get() { "lyrics-alt" } else { "lyrics" });
+                let menu = popup::popup();
+                let selected = a.lyrics_theme();
+                for name in THEMES {
+                    if name == "Skin" && a.p.borrow().classic {
+                        continue;
+                    }
+                    let app = a.clone();
+                    popup::check(&menu, name, selected == name, move || {
+                        app.cfg.borrow_mut().lyrics_theme = name.into();
+                        app.apply_lyrics_theme();
+                        app.save();
+                    });
+                }
+                popup::show(menu);
             }),
             196,
             468,
@@ -98,6 +125,7 @@ impl App {
             70,
             24,
         );
+        self.apply_lyrics_theme();
         self.set_lyrics("");
     }
     pub fn set_lyrics(&self, raw: &str) {
