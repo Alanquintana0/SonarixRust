@@ -300,7 +300,7 @@ impl NavidromeClient {
             qs.append_pair(k, v);
         }
         let url = format!("{}/rest/{method}?{}", l.base, qs.finish());
-        // The webview does not share the Rust client's private trust store.
+        // GStreamer does not share the Rust client's private trust store.
         if let Some(client) = &l.trusted_client {
             if let Some(token) = self.proxy.register_with_client(&url, Some(Arc::downgrade(client))) {
                 let port = crate::http_server::MAIN_PORT;

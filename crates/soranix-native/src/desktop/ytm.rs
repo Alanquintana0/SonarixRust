@@ -1,0 +1,459 @@
+// Signed-out YouTube Music catalog and playback.
+// Only renderer fields are read. No scripts, page cookies or user session.
+use super::*;
+use url::Url;
+type Result<T> = std::result::Result<T, &'static str>;
+pub type Shelves = Vec<(String, Vec<Track>)>;
+pub const FILTERS: [(&str, &str); 6] = [
+    ("All", ""),
+    ("Songs", "EgWKAQIIAWoMEA4QChADEAQQCRAF"),
+    ("Videos", "EgWKAQIQAWoMEA4QChADEAQQCRAF"),
+    ("Albums", "EgWKAQIYAWoMEA4QChADEAQQCRAF"),
+    ("Artists", "EgWKAQIgAWoMEA4QChADEAQQCRAF"),
+    ("Playlists", "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU="),
+];
+fn walk<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(x) = m.get(key) {
+                out.push(x)
+            } else {
+                for x in m.values() {
+                    walk(x, key, out)
+                }
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                walk(x, key, out)
+            }
+        }
+        _ => {}
+    }
+}
+fn all<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
+    let mut out = vec![];
+    walk(v, key, &mut out);
+    out
+}
+fn first<'a>(v: &'a Value, key: &str) -> &'a Value {
+    all(v, key).first().copied().unwrap_or(&Value::Null)
+}
+fn text(v: &Value) -> String {
+    if let Some(s) = v["simpleText"].as_str() {
+        return s.into();
+    }
+    v["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["text"].as_str())
+        .collect()
+}
+fn page(v: &Value) -> &str {
+    v.pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+fn ms(s: &str) -> Option<u64> {
+    let n = s.trim().split(':').collect::<Vec<_>>();
+    if !(2..=3).contains(&n.len()) {
+        return None;
+    }
+    n.iter()
+        .try_fold(0u64, |t, s| Some(t * 60 + s.parse::<u16>().ok()? as u64))
+        .map(|t| t * 1000)
+}
+fn picture(v: &Value) -> String {
+    first(v, "thumbnails")
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .find(|t| t["width"].as_u64().unwrap_or(0) >= 144)
+                .or_else(|| a.last())
+        })
+        .and_then(|t| t["url"].as_str())
+        .filter(|s| {
+            Url::parse(s).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.port().is_none()
+                    && u.host_str().is_some_and(|h| {
+                        [".ytimg.com", ".googleusercontent.com", ".ggpht.com"]
+                            .iter()
+                            .any(|end| h.ends_with(end))
+                    })
+            })
+        })
+        .unwrap_or("")
+        .to_owned()
+}
+fn item(v: &Value) -> Option<Track> {
+    let cols = all(
+        &v["flexColumns"],
+        "musicResponsiveListItemFlexColumnRenderer",
+    );
+    let title = cols
+        .first()
+        .map(|col| text(&col["text"]))
+        .unwrap_or_else(|| text(&v["title"]));
+    if title.is_empty() {
+        return None;
+    }
+    let nav = &v["navigationEndpoint"];
+    let be = &nav["browseEndpoint"];
+    let mut t = if let Some(id) = be["browseId"].as_str() {
+        let kind = if page(be).contains("ARTIST") {
+            "artist"
+        } else if page(be).contains("ALBUM") {
+            "album"
+        } else {
+            "playlist"
+        };
+        Track {
+            service: YT,
+            id: id.into(),
+            kind: kind.into(),
+            ..Track::empty()
+        }
+    } else {
+        let id = v["playlistItemData"]["videoId"]
+            .as_str()
+            .or_else(|| nav["watchEndpoint"]["videoId"].as_str())
+            .or_else(|| first(&v["overlay"], "watchEndpoint")["videoId"].as_str())
+            .or_else(|| first(&v["flexColumns"], "watchEndpoint")["videoId"].as_str())?;
+        catalog::track(YT, id)?
+    };
+    t.title = title;
+    t.cover = picture(if cols.is_empty() {
+        &v["thumbnailRenderer"]
+    } else {
+        &v["thumbnail"]
+    });
+    let mut who = vec![];
+    let mut sub = text(&v["subtitle"]);
+    for col in cols.iter().skip(1) {
+        let field = &col["text"];
+        if !sub.is_empty() {
+            sub.push_str(" • ")
+        }
+        sub.push_str(&text(field));
+        for r in field["runs"].as_array().into_iter().flatten() {
+            let typ = page(&r["navigationEndpoint"]["browseEndpoint"]);
+            let s = r["text"].as_str().unwrap_or("");
+            if typ.contains("ARTIST") || typ.contains("USER_CHANNEL") {
+                who.push(s)
+            }
+            if typ.contains("ALBUM") {
+                t.album = s.into();
+            }
+        }
+    }
+    t.dur = ms(&text(
+        &first(
+            &v["fixedColumns"],
+            "musicResponsiveListItemFixedColumnRenderer",
+        )["text"],
+    ))
+    .or_else(|| sub.split('•').find_map(ms))
+    .unwrap_or(0);
+    t.artist = if who.is_empty() {
+        sub.split('•')
+            .map(str::trim)
+            .find(|s| {
+                !s.is_empty()
+                    && !matches!(
+                        s.to_lowercase().as_str(),
+                        "song" | "video" | "album" | "artist" | "playlist" | "single" | "ep"
+                    )
+                    && ms(s).is_none()
+                    && !s.ends_with("views")
+            })
+            .unwrap_or("")
+            .into()
+    } else {
+        who.join(", ")
+    };
+    Some(t)
+}
+fn rows(v: &Value) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::new();
+    all(v, "musicResponsiveListItemRenderer")
+        .into_iter()
+        .chain(all(v, "musicTwoRowItemRenderer"))
+        .filter_map(item)
+        .filter(|t| seen.insert(t.id.clone()))
+        .take(160)
+        .collect()
+}
+fn shelves(v: &Value) -> Shelves {
+    all(v, "musicCarouselShelfRenderer")
+        .into_iter()
+        .filter_map(|s| {
+            let title =
+                text(&first(&s["header"], "musicCarouselShelfBasicHeaderRenderer")["title"]);
+            let list = rows(&s["contents"]);
+            (!list.is_empty() && !title.is_empty()).then_some((title, list))
+        })
+        .collect()
+}
+pub async fn api(op: &str, mut body: Value) -> Result<Value> {
+    body["context"] =
+        json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20261213.16.00","hl":"en"}});
+    let c = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "Network unavailable")?;
+    catalog::request(
+        c.post(format!(
+            "https://music.youtube.com/youtubei/v1/{op}?prettyPrint=false"
+        ))
+        .header("Origin", "https://music.youtube.com")
+        .json(&body),
+    )
+    .await
+}
+pub async fn discover() -> Result<Shelves> {
+    let (home, new) = tokio::join!(
+        api("browse", json!({"browseId":"FEmusic_home"})),
+        api("browse", json!({"browseId":"FEmusic_new_releases_albums"}))
+    );
+    let mut list = home.as_ref().map(shelves).unwrap_or_default();
+    if !list
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("New releases"))
+    {
+        if let Ok(data) = new {
+            let mut latest = rows(&data);
+            latest.truncate(24);
+            if !latest.is_empty() {
+                list.insert(0, ("New releases".into(), latest));
+            }
+        }
+    }
+    if list.is_empty() {
+        return Err(home.err().unwrap_or("No public Discover shelves available"));
+    }
+    Ok(list)
+}
+pub async fn search(
+    query: String,
+    filter: usize,
+    next: Option<String>,
+) -> Result<(Vec<Track>, Option<String>)> {
+    let mut body = json!({"query":query});
+    if let Some(token) = next {
+        body = json!({"continuation":token})
+    } else if filter != 0 {
+        body["params"] = json!(FILTERS[filter].1);
+    }
+    let v = api("search", body).await?;
+    let token = first(&v, "continuationCommand")["token"]
+        .as_str()
+        .or_else(|| first(&v, "nextContinuationData")["continuation"].as_str())
+        .map(String::from);
+    let mut out = rows(&v);
+    let ids = out
+        .iter()
+        .filter(|t| t.kind == "track" && (t.album.is_empty() || t.dur == 0))
+        .take(60)
+        .map(|t| &t.id)
+        .collect::<Vec<_>>();
+    if !ids.is_empty() {
+        if let Ok(detail) = api("music/get_queue", json!({"videoIds":ids})).await {
+            for p in all(&detail, "playlistPanelVideoRenderer") {
+                if let Some(t) = out.iter_mut().find(|t| p["videoId"] == t.id) {
+                    if t.dur == 0 {
+                        t.dur = ms(&text(&p["lengthText"])).unwrap_or(0);
+                    }
+                    for run in p["longBylineText"]["runs"].as_array().into_iter().flatten() {
+                        let typ = page(&run["navigationEndpoint"]["browseEndpoint"]);
+                        if let Some(name) = run["text"].as_str() {
+                            if typ.contains("ALBUM") {
+                                t.album = name.into()
+                            } else if typ.contains("ARTIST") && t.artist.is_empty() {
+                                t.artist = name.into()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((out, token))
+}
+pub async fn browse(id: String) -> Result<Vec<Track>> {
+    Ok(rows(&api("browse", json!({"browseId":id})).await?))
+}
+fn audio_url(s: &str) -> Option<Url> {
+    let url = Url::parse(s).ok()?;
+    (url.scheme() == "https"
+        && url.port().is_none()
+        && url.host_str()?.ends_with(".googlevideo.com")
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+pub async fn stream(id: &str) -> Option<Url> {
+    let track = catalog::track(YT, id)?;
+    if let Ok(v) = api("player", json!({"videoId":id})).await {
+        if let Some(url) = v
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                f["mimeType"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("audio/"))
+            })
+            .filter_map(|f| audio_url(f["url"].as_str()?))
+            .next()
+        {
+            return Some(url);
+        }
+    }
+    resolve_format(&track, "bestaudio[protocol=https]").await
+}
+pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
+    let track = catalog::track(YT, &track.id)?;
+    // Optional local resolver. Never read user configuration, browser cookies or playlists.
+    let bundled = std::env::current_exe()
+        .ok()?
+        .with_file_name("soranix-yt.pyz");
+    let mut cmd = if bundled.is_file() && Path::new("/usr/bin/python3").is_file() {
+        let mut c = tokio::process::Command::new("/usr/bin/python3");
+        c.arg("-I").arg(bundled);
+        c
+    } else {
+        let helper = ["/usr/bin/yt-dlp", "/usr/local/bin/yt-dlp"]
+            .into_iter()
+            .find(|s| Path::new(s).is_file())?;
+        tokio::process::Command::new(helper)
+    };
+    cmd.kill_on_drop(true).env_remove("LD_LIBRARY_PATH").args([
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--no-cache-dir",
+        "--no-playlist",
+        "--no-warnings",
+        "-f",
+        format,
+        "--get-url",
+        "--",
+        track.uri.as_str(),
+    ]);
+    let out = tokio::time::timeout(Duration::from_secs(24), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    audio_url(std::str::from_utf8(&out.stdout).ok()?.trim())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parse_catalog() {
+        let v = json!({"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abcdefghijk"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song name"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist name • 3:46"}]}}}]}});
+        let songs = rows(&v);
+        assert_eq!(songs[0].artist, "Artist name");
+        assert_eq!(songs[0].dur, 226000);
+        assert_eq!(songs[0].service, YT);
+        assert!(audio_url("https://googlevideo.com.example.com/file").is_none());
+    }
+    #[tokio::test]
+    #[ignore = "requires live public YouTube Music"]
+    async fn public_catalog() {
+        let tabs = discover().await.unwrap();
+        assert!(!tabs.is_empty());
+        let (r, _) = search("bby wow".into(), 0, None).await.unwrap();
+        assert!(r.iter().any(|t| t.kind == "track" && !t.cover.is_empty()));
+        println!(
+            "{} shelves, {} rows, {} durations",
+            tabs.len(),
+            r.len(),
+            r.iter().filter(|t| t.dur > 0).count()
+        );
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Bookmark {
+    id: String,
+    title: String,
+    artist: String,
+    album: String,
+    dur: u64,
+}
+impl Bookmark {
+    pub fn update(list: &mut Vec<Self>, t: &Track, on: bool) {
+        if t.service != YT || t.kind != "track" {
+            return;
+        }
+        list.retain(|b| b.id != t.id);
+        if on {
+            list.insert(
+                0,
+                Self {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    artist: t.artist.clone(),
+                    album: t.album.clone(),
+                    dur: t.dur,
+                },
+            )
+        }
+    }
+    pub fn track(&self) -> Option<Track> {
+        Some(Track {
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            dur: self.dur,
+            ..catalog::track(YT, &self.id)?
+        })
+    }
+}
+
+pub(super) async fn related(id: String) -> Result<Vec<Track>> {
+    let v = api(
+        "next",
+        json!({"videoId":id,"playlistId":format!("RDAMVM{id}"),"isAudioOnly":true}),
+    )
+    .await?;
+    let mut seen = std::collections::HashSet::from([id]);
+    Ok(all(&v, "playlistPanelVideoRenderer")
+        .into_iter()
+        .filter_map(|v| {
+            let id = v["videoId"].as_str()?;
+            if !seen.insert(id.to_string()) {
+                return None;
+            }
+            Some(Track {
+                title: text(&v["title"]),
+                artist: text(&v["shortBylineText"]),
+                dur: ms(&text(&v["lengthText"])).unwrap_or_default(),
+                cover: picture(v),
+                ..catalog::track(YT, id)?
+            })
+        })
+        .take(25)
+        .collect())
+}
+
+pub async fn lyrics(id: &str) -> Option<String> {
+    let v = api("next", json!({"videoId":id,"isAudioOnly":true}))
+        .await
+        .ok()?;
+    let tab = all(&v, "tabRenderer")
+        .into_iter()
+        .find(|t| t["title"] == "Lyrics")?;
+    let page = tab.pointer("/endpoint/browseEndpoint/browseId")?.as_str()?;
+    let v = api("browse", json!({"browseId":page})).await.ok()?;
+    Some(text(
+        &first(&v, "musicDescriptionShelfRenderer")["description"],
+    ))
+}

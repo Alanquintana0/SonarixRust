@@ -4,19 +4,6 @@
 **/*.rs.bk
 *.pdb
 
-# Tauri v2 auto-generated schemas (platform-specific, rebuilt by tauri-build)
-src-tauri/gen/schemas/
-
-# Node / JS
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-dist/
-dist-ssr/
-*.local
-
 # Runtime / secrets / local data
 .env
 .env.*

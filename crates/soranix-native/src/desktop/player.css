@@ -1,0 +1,108 @@
+#native { background: PANEL; color: LABEL;  }
+#native button, #native treeview header button {
+    min-width: 0; min-height: 0; padding: 1px 4px; background: HEADBG;
+    border: 1px solid #676788; border-radius: 0; box-shadow:none;
+    color:LABEL; text-shadow:none;
+}
+#native button:hover { background:shade(HEADBG,1.22); }
+#native button:active { background: shade(HEADBG,0.8); }
+#native entry, #native treeview, #native scrolledwindow, #sidebar {
+    color: ACCENT; background: FIELD; border-radius:0; min-height:0; padding:0;
+}
+#native entry {  padding:0 4px; border:1px solid #757592; }
+#native scrolledwindow, #sidebar {border:1px solid #696987;}
+#native treeview { -GtkTreeView-vertical-separator: 3; }
+#native treeview:selected { background: SELECTED; color:ACCENT; }
+#native #sidebar button {border:0; background: FIELD; color: ACCENT; padding:1px 6px;}
+#native #sidebar button:hover {background: SELECTED;}
+#native #service { color:ACCENT; font-weight:bold; background:FIELD; border:none; }
+#native #status {color:ACCENT;}
+#native scrollbar, #native scrollbar slider {min-width:9px;min-height:10px;border-radius:0;}
+#native checkbutton { padding: 3px 6px; background:HEADBG; border:1px solid #676788; color:LABEL; }
+#native checkbutton:checked, #native menuitem:hover { background: SELECTED; color: ACCENT; }
+#native menuitem { padding:5px 10px; color:LABEL; }
+#native #sidebar button#active { background: SELECTED; }
+#native #sidebar button { min-height:16px; }
+#native #service label { padding-left:1px; }
+#native {font:14px Arial,sans-serif;background:CLASSIC_PANEL;}
+#native button, #native treeview header button {
+ background:CLASSIC_BUTTON; color:CLASSIC_INK;
+ border:1px solid; border-color:#efeff6 #44465b #44465b #efeff6;font-weight:bold;
+}
+#native button:hover {background:shade(HEADBG,1.4);}
+#native button:active {background:#999ab2;}
+#native button#now {background:linear-gradient(#fff67a,#d8a900);color:#241b00;}
+#native treeview, #native #sidebar, #native #service {font-size:15px;}
+#native treeview { -GtkTreeView-vertical-separator: 4; }
+#native treeview:selected {color:white;}
+#native entry {font:15px monospace;}
+#native #sidebar button {font-weight:normal;min-height:20px;color:ACCENT;}
+#native #sidebar #status, #native #heading {font-weight:bold;}
+#native #heading, #native #song {color:#f6f6ff;}
+#native #artist {color:#aaaac9;}
+#native #art {background:black;}
+#native #song, #native #lyrics {font-size:19px;font-weight:bold;}
+#native #lyrics {color:ACCENT;background:#0c0c14;}
+#native button:checked {color:white;background:#494965;}
+#native treeview#playlist {font:16px Arial,sans-serif;-GtkTreeView-vertical-separator:3;}
+#native treeview#playlist:selected {background:FIELD;color:white;}
+#native #sidebar button#active {color:white;}
+#native treeview header button {font: bold 14px Arial,sans-serif; min-height:19px;}
+#native scrollbar slider {background:linear-gradient(to right,#f0f0ff,#8d8fa8);border:1px solid #292942;}
+#native button#download {background:#090914;color:ACCENT;font-size:18px;}
+#native #sidebar button {color:#ededff;}
+#native #sidebar button#active {color:white;}
+#native #status {color:#aaacc8;}
+#native #sidebar #status {color:ACCENT;}
+#native #timer {background:#0a0b14;color:ACCENT;font:12px monospace;}
+#native #covers,#native #covers flowboxchild {background:FIELD;padding:2px;}
+#native #covers #card {background:FIELD; border:0; padding:4px;}
+#native #covers #card:hover {background:SELECTED;}
+#native #card-title {font:13px Arial,sans-serif;color:ACCENT;}
+#native #card-sub {font:11px Arial,sans-serif;color:#afaec5;}
+#native #filters button {font:12px Arial,sans-serif;min-height:18px;background:HEADBG;color:LABEL;}
+#native #filters button#active {background:SELECTED;color:ACCENT;}
+#classic-popup {
+ background:#d4d0c8; color:#090909; border:1px solid;
+ border-color:#ffffff #373737 #373737 #ffffff;
+ padding:2px; font:11px Arial,sans-serif; border-radius:0; box-shadow:2px 2px 1px alpha(black,0.6);
+}
+#classic-popup menuitem {
+ min-height:18px; min-width:185px; padding:0 4px; margin:0;
+ color:#090909; border:0; background:#d4d0c8; border-radius:0; text-shadow:none;
+}
+#classic-popup menuitem label {color:inherit; font:11px Arial,sans-serif;}
+#classic-popup menuitem:hover {background:#0a246a;color:#fff;}
+#classic-popup menuitem:disabled {color:#797979;text-shadow:1px 1px white;}
+#classic-popup arrow {min-height:9px;min-width:9px;color:inherit;}
+#classic-popup check {min-height:11px;min-width:11px;color:inherit;border:0;background:none;box-shadow:none;}
+#classic-popup separator {min-height:0;margin:3px 0;border-top:1px solid #858585;border-bottom:1px solid white;}
+#native button.silver {
+ font: bold 10px Arial,sans-serif; padding:0 5px; border:0; min-height:20px;
+}
+#native #now-panel button.silver { padding:0; }
+#native #filters button.silver {padding:0 10px; font:11px Arial,sans-serif;min-height:21px;}
+#native #lyrics {font: 14px Arial,sans-serif; background:#000;}
+#native #song {font: bold 15px Arial,sans-serif;}
+#native #artist {font: 13px Arial,sans-serif;}
+#native #comments-alt, #native #comments-alt viewport {background:#202033;color:#ffffff;}
+
+#native #comments #message {color:#f4f4ff;font:12px Arial,sans-serif;}
+#native #comments-alt #message {color:ACCENT;font:12px Arial,sans-serif;}
+#native button#service-choice {
+ background:#c6d2e1; color:#293647;
+ border:2px solid; border-color:#f7fdff #525868 #525868 #f7fdff;
+ box-shadow:inset 0 0 0 2px #8995aa;
+}
+#native button#service-choice:hover {background:#e6f4ff;}
+#native button#service-choice:active {border-color:#525868 #f7fdff #f7fdff #525868;}
+#native #Player {background:#000;color:ACCENT;font:bold 13px monospace;text-shadow:0 0 4px ACCENT;}
+#native #Sunset {background:linear-gradient(#140b24,#2b1240 45%,#4a1a3c 80%,#5e233c);color:#ffcf94;font:italic 15px Georgia,serif;}
+#native #Neon {background:linear-gradient(#0d0221,#1a0b3d 55%,#2d0b4e);color:#ff6ec7;font:bold 14px sans-serif;text-shadow:0 0 6px #ff00aa;}
+#native #Paper {background:repeating-linear-gradient(#f4ecd8 0px,#f4ecd8 27px,#e6d9bb 27px,#e6d9bb 28px);color:#49341f;font:15px Georgia,serif;}
+#native #Ocean {background:linear-gradient(#021526,#03305a 55%,#065a82);color:#9aeaff;font:15px sans-serif;}
+#native #Amber {background:#120b02;color:#ffb000;font:bold 13px monospace;text-shadow:0 0 4px #b87000;}
+#native #Karaoke {background:linear-gradient(#000814,#001d3d);color:#ffec38;font:900 16px Arial,sans-serif;text-shadow:1px 2px #000;}
+#native #Clean {background:#121212;color:white;font:600 16px sans-serif;}
+#native #Fire {background:linear-gradient(#080200,#1a0500 55%,#3a0a00);color:#ffcf65;font:bold 15px sans-serif;text-shadow:0 0 5px #ff4300;}
+#native #Skin {background:FIELD;color:LABEL;font:bold 14px sans-serif;}

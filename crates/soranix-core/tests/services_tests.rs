@@ -1,31 +1,22 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use soranix_core::audio_math::{channels, next_gain, solved_gains, EQ_FREQS};
-use soranix_core::config::{gpu_judge, GpuDeviceInfo};
 use soranix_core::discord_rpc::{encode_frame, read_frame, DiscordRpcClient};
 use soranix_core::lastfm::{sign_params, LastFmClient};
-use soranix_core::link_watch::{extract_link_arg, LinkWatcher};
-use soranix_core::lyrics::solve_lrclib_pow;
 use soranix_core::models::{reorder_ids, MoveTarget};
 use soranix_core::navidrome::clean_base;
-use soranix_core::pandora::{blowfish_ecb_decrypt, blowfish_ecb_encrypt_hex, top_genres, PandoraClient};
+use soranix_core::pandora::{
+    blowfish_ecb_decrypt, blowfish_ecb_encrypt_hex, top_genres, PandoraClient,
+};
 use soranix_core::plex::choose_section;
 use soranix_core::radio::song_on_air;
-use soranix_core::skins_presets::{
-    presets_add, presets_list, presets_read, skins_add, skins_list, skins_read,
-};
 use soranix_core::soundcloud::{extract_client_id_from_js, sc_card, sc_song};
-use soranix_core::spotify_embed::parse_spotify_embed_html;
-use soranix_core::storage::{detect_portable, AppPaths, NoopLocker, SecretLocker};
+use soranix_core::storage::{detect_portable, NoopLocker, SecretLocker};
 use soranix_core::tunein::{clean_name, upgrade_https, TuneInClient};
-use soranix_core::updater::{from_repo, is_newer, pick_asset, ReleaseAsset};
 use soranix_core::yt_comments::{compute_sapisid_hash, parse_comment_page};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, UnixListener};
@@ -136,13 +127,7 @@ fn test_radio_tunein_plex_navidrome_soundcloud_helpers() {
 }
 
 #[test]
-fn test_spotify_embed_yt_comments_lrclib_lastfm_and_audio_math() {
-    // Spotify embed HTML
-    let html = r#"<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"My List","subtitle":"Alex","coverArt":{"sources":[{"url":"https://i.scdn.co/1.jpg"}]},"trackList":[{"entityType":"track","uri":"spotify:track:1234567890123456789012","title":"One","subtitle":"Art","duration":123000,"isPlayable":true}]}}}}}}</script></html>"#;
-    let emb = parse_spotify_embed_html(html);
-    assert_eq!(emb["name"], "My List");
-    assert_eq!(emb["tracks"][0]["name"], "One");
-
+fn test_yt_comments_and_lastfm() {
     // YT SAPISIDHASH & comment page parser
     let sh = compute_sapisid_hash("secret_sid", "https://www.youtube.com", 1700000000);
     assert!(sh.starts_with("SAPISIDHASH 1700000000_"));
@@ -177,48 +162,17 @@ fn test_spotify_embed_yt_comments_lrclib_lastfm_and_audio_math() {
     assert_eq!(parsed.items.len(), 1);
     assert_eq!(parsed.items[0]["text"], "Nice!");
 
-    // LRCLIB PoW solver with easy target
-    let prefix = "test-prefix-";
-    let target = "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-    let nonce = solve_lrclib_pow(prefix, target, Duration::from_secs(10)).unwrap();
-    let digest = Sha256::digest(format!("{prefix}{nonce}").as_bytes());
-    assert_eq!(digest[0], 0);
-
     // Last.fm MD5 signature
     let mut p = BTreeMap::new();
     p.insert("api_key".into(), "k".into());
     p.insert("method".into(), "auth.getToken".into());
     let sig = sign_params(&p, "sec");
     assert_eq!(sig.len(), 32);
-
-    // Audio math
-    let target_eq = [6.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0];
-    let solved = solved_gains(&target_eq, 48000.0);
-    assert_eq!(solved.len(), EQ_FREQS.len());
-    assert_eq!(channels(50.0, 0.5), (0.25, 0.5));
-    assert!((next_gain(1.0, 0.2) - 0.88).abs() < 1e-9);
 }
 
 #[test]
-fn test_skins_presets_links_portable_gpu_and_updater() {
+fn test_portable_detection() {
     let dir = tempfile::tempdir().unwrap();
-    let paths = AppPaths::for_testing(dir.path().to_path_buf(), dir.path().join("ud"));
-
-    // Skins ZIP magic & size checks
-    assert!(skins_add(&paths, "bad.wsz", b"notzip").is_err());
-    assert!(skins_add(&paths, "bad.txt", b"PK\x03\x04").is_err());
-    let saved = skins_add(&paths, "../Classic.wsz", b"PK\x03\x04test").unwrap();
-    assert_eq!(saved, "Classic.wsz");
-    assert_eq!(skins_list(&paths).unwrap(), vec!["Classic.wsz"]);
-    assert_eq!(skins_read(&paths, "Classic.wsz").unwrap(), b"PK\x03\x04test");
-
-    // Presets validation
-    assert!(presets_add(&paths, "bad", "[1,2,3]").is_err());
-    let pname = presets_add(&paths, "Neon.json", "{\"baseVals\":{\"decay\":0.98}}").unwrap();
-    assert_eq!(pname, "Neon");
-    assert_eq!(presets_list(&paths).unwrap(), vec!["Neon"]);
-    assert!(presets_read(&paths, "Neon").unwrap().contains("decay"));
-
     // Portable detection
     let p_dir = dir.path().join("portable_app");
     fs::create_dir_all(&p_dir).unwrap();
@@ -227,51 +181,6 @@ fn test_skins_presets_links_portable_gpu_and_updater() {
     let (data_d, tmp_d) = detect_portable(Some(&exe), false).unwrap();
     assert!(data_d.ends_with("data"));
     assert!(tmp_d.ends_with("soranix-tmp"));
-
-    // LinkWatcher state machine
-    let lw = LinkWatcher::new();
-    lw.set_enabled(true);
-    assert!(lw.step(Some("https://open.spotify.com/track/123")).is_none()); // baseline ignored
-    assert!(lw.step(Some("")).is_none()); // empty doesn't clear baseline
-    assert!(lw.step(Some("https://open.spotify.com/track/123")).is_none()); // not re-emitted
-    assert_eq!(
-        lw.step(Some("  https://youtu.be/dQw4w9WgXcQ  ")),
-        Some("https://youtu.be/dQw4w9WgXcQ".to_string())
-    );
-    assert_eq!(
-        extract_link_arg(&["--foo".into(), "spotify:track:abc".into()]),
-        Some("spotify:track:abc".to_string())
-    );
-
-    // GPU judge & Updater
-    let dec = gpu_judge(
-        "win32",
-        &[GpuDeviceInfo {
-            vendor_id: 0x8086,
-            device_id: 0x0412,
-            driver_version: "25.0.0.1".into(),
-            name: "Old Intel".into(),
-        }],
-    );
-    assert!(dec.off);
-    assert!(is_newer("1.0.350", "1.0.349"));
-    assert!(!is_newer("1.0.349", "1.0.349"));
-    let assets = vec![
-        ReleaseAsset {
-            name: "Soranix-1.0.350.msi".into(),
-            browser_download_url: "https://github.com/mixooo/Soranix/releases/download/v1.0.350/Soranix-1.0.350.msi".into(),
-            size: 10_485_760,
-            digest: None,
-        },
-        ReleaseAsset {
-            name: "Soranix-1.0.350.msi.sha256".into(),
-            browser_download_url: "https://github.com/mixooo/Soranix/releases/download/v1.0.350/Soranix-1.0.350.msi.sha256".into(),
-            size: 64,
-            digest: None,
-        },
-    ];
-    let picked = pick_asset("win32", "x64", false, &assets).unwrap();
-    assert!(from_repo(&picked.msi_url));
 }
 
 #[tokio::test]

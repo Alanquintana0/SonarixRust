@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/soranix-core", "src-tauri"]
-default-members = ["crates/soranix-core"]
+members = ["crates/soranix-core", "crates/soranix-native"]
+default-members = ["crates/soranix-native", "crates/soranix-core"]
 resolver = "2"
 
 [workspace.package]
