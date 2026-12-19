@@ -259,6 +259,9 @@ impl App {
         l.status.set_xalign(1.);
         l.side.set_widget_name("sidebar");
         l.source.set_widget_name("service");
+        for b in [&l.left, &l.right, &l.sort] {
+            classic_button(b);
+        }
         l.query
             .set_placeholder_text(Some("Search songs, artists, albums, playlists..."));
         let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -268,7 +271,7 @@ impl App {
         let a = self.clone();
         l.source.connect_clicked(move |_| a.services_menu());
         let a = self.clone();
-        put(f, &button("▪ UP", move || a.toggle(1)), 13, 64, 46, 21);
+        put(f, &button("UP", move || a.toggle(1)), 13, 64, 46, 21);
         let a = self.clone();
         put(f, &button("⟳", move || a.reload()), side - 36, 61, 36, 28);
         put(f, &l.left, 65, 64, side - 132, 21);
@@ -345,12 +348,12 @@ impl App {
         put(f, &l.heading, x, 64, w - x - 230, 18);
         put(f, &l.count, x, 81, w - x - 230, 17);
         let a = self.clone();
-        let download = button("↓", move || a.download());
+        let download = plain_button("↓", move || a.download());
         download.set_widget_name("download");
         download.set_tooltip_text(Some("Download selected tracks"));
         put(f, &download, w - 149, 66, 30, 27);
         let a = self.clone();
-        let now = button("Now Playing", move || a.lyrics());
+        let now = plain_button("Now Playing", move || a.lyrics());
         now.set_widget_name("now");
         put(f, &now, w - 108, 66, 101, 26);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
@@ -465,7 +468,7 @@ impl App {
                     let id = id.to_owned();
                     let title = name.to_owned();
                     let app = a.clone();
-                    let b = button(name, move || {
+                    let b = plain_button(name, move || {
                         app.remote("playlist", vec![json!(id)], &title, false)
                     });
                     b.set_margin_start(15);
@@ -629,7 +632,7 @@ impl App {
                 continue;
             }
             let a = self.clone();
-            let b = button(entry, move || a.browse(entry));
+            let b = plain_button(entry, move || a.browse(entry));
             if matches!(entry, "All songs" | "Home" | "Discover new music") {
                 b.set_widget_name("active")
             }

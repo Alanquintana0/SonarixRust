@@ -101,6 +101,7 @@ impl App {
                 toggles.push((i, b))
             } else {
                 let b = gtk::Button::new();
+                b.set_widget_name("service-choice");
                 b.add(&row);
                 b.set_size_request(184, 38);
                 let weak = d.downgrade();

@@ -113,6 +113,11 @@ impl Table {
     }
 }
 pub fn button(label: &str, f: impl Fn() + 'static) -> gtk::Button {
+    let b = plain_button(label, f);
+    classic_button(&b);
+    b
+}
+pub fn plain_button(label: &str, f: impl Fn() + 'static) -> gtk::Button {
     let b = gtk::Button::with_label(label);
     b.connect_clicked(move |_| f());
     b
@@ -994,5 +999,134 @@ impl App {
             self.stop()
         }
         self.refresh_queue()
+    }
+}
+
+// Share the Now Playing face while keeping GTK's button, accelerator and accessibility behavior.
+pub fn classic_button(b: &gtk::Button) {
+    b.style_context().add_class("silver");
+    b.connect_draw(|b, c| {
+        let w = b.allocated_width();
+        let h = b.allocated_height();
+        let flags = b.state_flags();
+        let down = flags.contains(gtk::StateFlags::ACTIVE);
+        let lit = matches!(b.widget_name().as_str(), "now-lit" | "active") || down;
+        let rect = |x: i32, y: i32, width: i32, height: i32, rgb: u32| {
+            c.set_source_rgb(
+                (rgb >> 16) as f64 / 255.,
+                ((rgb >> 8) & 255) as f64 / 255.,
+                (rgb & 255) as f64 / 255.,
+            );
+            c.rectangle(x as f64, y as f64, width as f64, height as f64);
+            let _ = c.fill();
+        };
+        let (hi, lo) = if down {
+            (0x525868, 0xf7fdff)
+        } else {
+            (0xf7fdff, 0x525868)
+        };
+        rect(0, 0, w, h, lo);
+        rect(0, 0, w - 2, h - 2, hi);
+        rect(
+            2,
+            2,
+            w - 4,
+            h - 4,
+            if b.has_visible_focus() {
+                0x334577
+            } else {
+                0x8995aa
+            },
+        );
+        rect(
+            4,
+            4,
+            w - 8,
+            h - 8,
+            if flags.contains(gtk::StateFlags::PRELIGHT) {
+                0xe6f4ff
+            } else {
+                0xc6d2e1
+            },
+        );
+        let caption = b
+            .label()
+            .unwrap_or_default()
+            .trim_start_matches('_')
+            .to_uppercase();
+        let shift = if down { 1 } else { 0 };
+        let icon = caption.chars().count() == 1;
+        let left = if icon {
+            5
+        } else {
+            if w < 60 {
+                14
+            } else {
+                18
+            }
+        };
+        if !icon {
+            let size = if w < 60 { 6 } else { 8 };
+            let y = (h - size) / 2 + shift;
+            let x = left - size - 3 + shift;
+            rect(x, y, size, size, 0x4d5766);
+            rect(
+                x + 2,
+                y + 2,
+                size - 2,
+                size - 2,
+                if lit { 0x72ff39 } else { 0x323444 },
+            );
+        }
+        let available = (w - left - if icon { 5 } else { 8 }).max(1) as f64;
+        let _ = c.save();
+        c.rectangle(4., 4., (w - 8) as f64, (h - 8) as f64);
+        c.clip();
+        if b.is_sensitive() {
+            c.set_source_rgb(0.16, 0.21, 0.28)
+        } else {
+            c.set_source_rgb(0.49, 0.53, 0.58)
+        }
+        if caption.chars().all(|ch| font::glyph(ch).is_some()) {
+            let width = skin::glyph_width(&caption).max(1) as f64;
+            let sx = (available / width).min(2.);
+            let sy = if h >= 18 { 2. } else { 1. };
+            let pad = if icon {
+                ((available - width * sx) / 2.).round()
+            } else {
+                0.
+            };
+            c.translate(
+                (left + shift) as f64 + pad,
+                ((h as f64 - 5. * sy) / 2.).floor() + shift as f64,
+            );
+            c.scale(sx, sy);
+            skin::display(c, &caption, 0, 0);
+        } else {
+            c.set_font_size(11.);
+            if let Ok(ext) = c.text_extents(&caption) {
+                c.translate((left + shift) as f64, ((h + 8) / 2 + shift) as f64);
+                c.scale((available / ext.x_advance().max(1.)).min(1.), 1.);
+                c.move_to(0., 0.);
+                let _ = c.show_text(&caption);
+            }
+        }
+        let _ = c.restore();
+        glib::Propagation::Stop
+    });
+}
+
+pub(super) fn classic_responses(dialog: &gtk::Dialog) {
+    for id in [
+        gtk::ResponseType::Close,
+        gtk::ResponseType::Accept,
+        gtk::ResponseType::Cancel,
+    ] {
+        if let Some(b) = dialog
+            .widget_for_response(id)
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+        {
+            classic_button(&b);
+        }
     }
 }

@@ -90,6 +90,7 @@ impl App {
             &[("Close", gtk::ResponseType::Close)],
         );
         dialog.set_widget_name("native");
+        classic_responses(&dialog);
         dialog.set_default_size(370, 300);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         let label = gtk::Label::new(Some("Loading replies…"));

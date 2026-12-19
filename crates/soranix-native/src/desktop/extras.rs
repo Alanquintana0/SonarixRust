@@ -93,6 +93,7 @@ impl App {
             body.add(&file)
         }
         d.set_widget_name("native");
+        classic_responses(&d);
         d.set_default_response(Response::Accept);
         d.show_all();
         let ok = d.run() == Response::Accept;

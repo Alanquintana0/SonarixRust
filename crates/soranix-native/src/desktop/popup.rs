@@ -504,6 +504,7 @@ impl App {
             &[("Close", gtk::ResponseType::Close)],
         );
         d.set_widget_name("native");
+        classic_responses(&d);
         d.set_default_size(540, 340);
         let t = Table::new(false);
         let p = self.p.borrow();
