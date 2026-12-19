@@ -1,0 +1,153 @@
+use super::*;
+use gtk::gdk;
+
+pub struct Panel {
+    fixed: gtk::Fixed,
+    initial: (i32, i32),
+    children: Vec<(gtk::Widget, i32, i32, i32, i32)>,
+    pub grip: gtk::DrawingArea,
+}
+
+impl App {
+    pub fn install_grip(self: &Rc<Self>, i: usize, f: &gtk::Fixed) {
+        let view = &self.views[i];
+        let initial = (view.width_request(), view.height_request());
+        let children = f
+            .children()
+            .into_iter()
+            .filter(|w| w != view)
+            .map(|w| {
+                let x = f.child_property(&w, "x");
+                let y = f.child_property(&w, "y");
+                let (width, height) = (w.width_request(), w.height_request());
+                (w, x, y, width, height)
+            })
+            .collect();
+        let grip = gtk::DrawingArea::new();
+        grip.set_tooltip_text(Some(if i == 0 {
+            "Drag to scale player"
+        } else {
+            "Drag to resize"
+        }));
+        put(f, &grip, initial.0 - 18, initial.1 - 18, 18, 18);
+        grip.connect_draw(|_, c| {
+            c.set_source_rgb(0.15, 0.15, 0.22);
+            let _ = c.paint();
+            c.set_source_rgb(0.65, 0.65, 0.77);
+            c.set_line_width(2.);
+            for offset in [2., 9.] {
+                c.move_to(offset, 17.);
+                c.line_to(17., offset);
+                let _ = c.stroke();
+            }
+            glib::Propagation::Stop
+        });
+        grip.connect_realize(|g| {
+            if let Some(w) = g.window() {
+                w.set_cursor(gdk::Cursor::from_name(&w.display(), "se-resize").as_ref())
+            }
+        });
+        grip.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON1_MOTION_MASK);
+        let origin = Rc::new(Cell::new((0, 0)));
+        let start = origin.clone();
+        let v = view.clone();
+        grip.connect_button_press_event(move |_, e| {
+            let (x, y) = e.root();
+            start.set((v.width_request() - x as i32, v.height_request() - y as i32));
+            glib::Propagation::Stop
+        });
+        let v0 = view.clone();
+        let weak = Rc::downgrade(self);
+        grip.connect_motion_notify_event(move |_, e| {
+            if !e.state().contains(gdk::ModifierType::BUTTON1_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            let (x, y) = e.root();
+            let (dx, dy) = origin.get();
+            if let Some(a) = weak.upgrade() {
+                let mut width = x as i32 + dx;
+                let height = y as i32 + dy;
+                if i == 0
+                    && (width - v0.width_request()).abs() < (height - v0.height_request()).abs()
+                {
+                    width = height * 275 / 116;
+                }
+                let (width, height) = a.snap_size(i, width, height);
+                a.resize_panel(i, width, height);
+            }
+            glib::Propagation::Stop
+        });
+        self.panels.borrow_mut().insert(
+            i,
+            Panel {
+                fixed: f.clone(),
+                initial,
+                children,
+                grip,
+            },
+        );
+    }
+    pub fn resize_panel(&self, i: usize, width: i32, height: i32) {
+        let panels = self.panels.borrow();
+        let Some(panel) = panels.get(&i) else { return };
+        let screen = workarea();
+        let (bw, bh) = panel.initial;
+        let (mw, mh) = match i {
+            0 => (275, 116),
+            2 => (550, 222),
+            3 => (720, 320),
+            5 => (320, 240),
+            _ => (300, 420),
+        };
+        let mut w = width.clamp(mw, screen.width().max(mw));
+        let mut h = height.clamp(mh, screen.height().max(mh));
+        if i == 0 {
+            w = w.min(1375);
+            h = (w * 116 + 137) / 275;
+        }
+        let (dx, dy) = (w - bw, h - bh);
+        for (child, x, y, cw, ch) in &panel.children {
+            let (mut x, mut y, mut cw, mut ch) = (*x, *y, *cw, *ch);
+            match i {
+                2 => {
+                    cw += dx;
+                    ch += dy;
+                }
+                3 => {
+                    if x > bw - 115 || (y == 66 && x >= bw - 220) {
+                        x += dx;
+                    } else if x + cw >= bw - 230 && x > 190 {
+                        cw += dx;
+                    }
+                    if y >= 435 {
+                        y += dy;
+                    } else if ch > 300 {
+                        ch += dy;
+                    }
+                }
+                5 => y += dy,
+                6 => {
+                    if cw > 200 {
+                        cw += dx;
+                    }
+                    if y == 468 {
+                        y += dy;
+                    }
+                    if x == 404 {
+                        x += dx;
+                    }
+                    if y == 320 {
+                        ch += dy;
+                    }
+                }
+                _ => {}
+            }
+            child.set_size_request(cw.max(1), ch.max(1));
+            panel.fixed.move_(child, x, y);
+        }
+        panel.fixed.move_(&panel.grip, w - 18, h - 18);
+        self.views[i].set_size_request(w, h);
+        self.windows[i].resize(w, h);
+        self.views[i].queue_draw();
+    }
+}

@@ -1,12 +1,6 @@
 use std::fs;
-use std::path::PathBuf;
 
-use soranix_core::http_server::{
-    is_public_asset, start_http_server, HttpServerState, StreamProxyRegistry,
-};
-use soranix_core::local_music::{parse_byte_range, LocalMusicManager};
 use soranix_core::local_tags::read_tags;
-use soranix_core::storage::AppPaths;
 
 fn syncsafe_bytes(n: usize) -> [u8; 4] {
     [
@@ -237,107 +231,25 @@ fn test_wav_m4a_ogg_and_filename_fallback() {
 }
 
 #[tokio::test]
-async fn test_http_server_range_art_and_static_allowlist() {
-    let dir = tempfile::tempdir().unwrap();
-    let frontend = dir.path().join("frontend");
-    fs::create_dir_all(&frontend).unwrap();
-    fs::write(frontend.join("index.html"), "<html>Soranix</html>").unwrap();
-    fs::write(frontend.join("secret.txt"), "forbidden").unwrap();
-
-    let music_dir = dir.path().join("music");
-    fs::create_dir_all(&music_dir).unwrap();
-    fs::write(music_dir.join("cover.png"), b"PNGDATA").unwrap();
-    let wav = music_dir.join("Alpha - Beta.wav");
-    fs::write(&wav, b"0123456789ABCDEF").unwrap();
-
-    let paths = AppPaths::for_testing(dir.path().to_path_buf(), dir.path().join("ud"));
-    let lf = LocalMusicManager::new(paths);
-    let list = lf.add_folders(&[PathBuf::from(&music_dir)]);
-    assert_eq!(list.tracks.len(), 1);
-    let id = list.tracks[0].id;
-
-    let srv = start_http_server(
-        0,
-        HttpServerState {
-            frontend_dir: frontend,
-            local_music: lf,
-            proxy_registry: StreamProxyRegistry::new(),
-            client: reqwest::Client::new(),
-        },
-    )
-    .await
-    .unwrap();
-    let port = srv.addr.port();
-    let client = reqwest::Client::new();
-
-    assert!(is_public_asset("tauri-bridge.js"));
-    assert!(!is_public_asset("../secret.txt"));
-
-    // Static allowlist vs blocked file
-    let r_idx = client
-        .get(format!("http://127.0.0.1:{port}/"))
-        .send()
+async fn native_proxy_only_serves_registered_streams() {
+    use soranix_core::http_server::{start_media_server, StreamProxyRegistry};
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let server = start_media_server(StreamProxyRegistry::new(), client.clone())
         .await
         .unwrap();
-    assert_eq!(r_idx.status().as_u16(), 200);
-    let headers = r_idx.headers();
-    assert_eq!(headers["x-content-type-options"], "nosniff");
-    assert_eq!(headers["referrer-policy"], "same-origin");
-    assert!(headers["content-security-policy"].to_str().unwrap().contains("frame-ancestors 'self'"));
-
-    for (host, status) in [
-        (format!("localhost:{port}"), 200),
-        (format!("example.invalid:{port}"), 400),
-        ("127.0.0.1:0".to_owned(), 400),
-    ] {
-        let response = client.get(format!("http://127.0.0.1:{port}/"))
-            .header("Host", host).send().await.unwrap();
-        assert_eq!(response.status().as_u16(), status);
+    for path in ["/", "/index.html", "/local/file", "/proxy/stream/unknown"] {
+        let url = format!("http://{}{path}", server.addr);
+        assert_eq!(client.get(url).send().await.unwrap().status(), 404);
     }
-    #[cfg(unix)]
-    {
-        let outside = dir.path().join("outside.js");
-        fs::write(&outside, b"outside").unwrap();
-        std::os::unix::fs::symlink(outside, dir.path().join("frontend/app.js")).unwrap();
-        let response = client.get(format!("http://127.0.0.1:{port}/app.js"))
-            .send().await.unwrap();
-        assert_eq!(response.status().as_u16(), 404);
-    }
-    let r_sec = client
-        .get(format!("http://127.0.0.1:{port}/secret.txt"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r_sec.status().as_u16(), 404);
-
-    // Byte range 206 & invalid 416
-    assert_eq!(parse_byte_range("bytes=2-5", 16), Some((2, 5)));
-    assert_eq!(parse_byte_range("bytes=-4", 16), Some((12, 15)));
-    let r_range = client
-        .get(format!("http://127.0.0.1:{port}/lf/{id}"))
-        .header("Range", "bytes=4-7")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r_range.status().as_u16(), 206);
-    assert_eq!(r_range.headers().get("content-range").unwrap(), "bytes 4-7/16");
-    assert_eq!(r_range.bytes().await.unwrap().as_ref(), b"4567");
-
-    let r_416 = client
-        .get(format!("http://127.0.0.1:{port}/lf/{id}"))
-        .header("Range", "bytes=99-120")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r_416.status().as_u16(), 416);
-
-    // Album cover endpoint
-    let r_art = client
-        .get(format!("http://127.0.0.1:{port}/lf-art/{id}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r_art.status().as_u16(), 200);
-    assert_eq!(r_art.headers().get("content-type").unwrap(), "image/png");
-    assert_eq!(r_art.bytes().await.unwrap().as_ref(), b"PNGDATA");
+    let url = format!("http://{}/proxy/stream/unknown", server.addr);
+    assert_eq!(
+        client
+            .get(url)
+            .header("Host", "invalid.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
 }
