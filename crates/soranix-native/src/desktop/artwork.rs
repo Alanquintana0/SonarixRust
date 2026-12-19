@@ -1,0 +1,182 @@
+// Only send music tags to public catalogs. Keep server URLs, IDs and paths local.
+use super::*;
+use url::Url;
+
+#[derive(Clone, Copy)]
+enum Catalog {
+    Deezer,
+    Apple,
+}
+
+fn key(value: &str) -> String {
+    value
+        .to_lowercase()
+        .replace('я', "r")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn select(source: Catalog, rows: &[Value], t: &Track) -> Option<Url> {
+    let artist = key(&t.artist);
+    let album = key(&t.album);
+    let title = key(&t.title);
+    rows.iter()
+        .filter_map(|row| {
+            let (who, record, song, duration, image) = match source {
+                Catalog::Deezer => (
+                    &row["artist"]["name"],
+                    &row["album"]["title"],
+                    &row["title"],
+                    row["duration"].as_u64()?.saturating_mul(1000),
+                    &row["album"]["cover_big"],
+                ),
+                Catalog::Apple => (
+                    &row["artistName"],
+                    &row["collectionName"],
+                    &row["trackName"],
+                    row["trackTimeMillis"].as_u64()?,
+                    &row["artworkUrl100"],
+                ),
+            };
+            if artist.is_empty() || key(who.as_str()?) != artist {
+                return None;
+            }
+            let same_album = !album.is_empty() && key(record.as_str()?) == album;
+            let same_song = !title.is_empty() && key(song.as_str()?) == title;
+            let delta = if t.dur == 0 {
+                0
+            } else {
+                duration.abs_diff(t.dur)
+            };
+            if !same_album && (!same_song || delta > 5000) {
+                return None;
+            }
+            let url = Url::parse(image.as_str()?).ok()?;
+            let domain = match source {
+                Catalog::Deezer => ".dzcdn.net",
+                Catalog::Apple => ".mzstatic.com",
+            };
+            if url.scheme() != "https"
+                || !url.host_str()?.ends_with(domain)
+                || url.port().is_some()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return None;
+            }
+            Some(((!same_album, !same_song, delta), url))
+        })
+        .min_by_key(|(score, _)| *score)
+        .map(|(_, url)| url)
+}
+
+async fn lookup(client: &reqwest::Client, source: Catalog, t: &Track) -> Option<Vec<u8>> {
+    let clean = |v: &str| v.replace('"', " ").trim().to_owned();
+    let artist = clean(&t.artist);
+    let title = clean(&t.title);
+    let album = clean(&t.album);
+    let (request, field) = match source {
+        Catalog::Deezer => {
+            let by = if !title.is_empty() {
+                format!("track:\"{title}\"")
+            } else {
+                format!("album:\"{album}\"")
+            };
+            (
+                client.get("https://api.deezer.com/search").query(&[
+                    ("q", format!("artist:\"{artist}\" {by}")),
+                    ("limit", "10".into()),
+                ]),
+                "data",
+            )
+        }
+        Catalog::Apple => {
+            let term = format!(
+                "{artist} {}",
+                if album.is_empty() { &title } else { &album }
+            );
+            (
+                client.get("https://itunes.apple.com/search").query(&[
+                    ("term", term.as_str()),
+                    ("entity", "song"),
+                    ("limit", "12"),
+                ]),
+                "results",
+            )
+        }
+    };
+    let data = catalog::request(request).await.ok()?;
+    let url = select(source, data[field].as_array()?, t)?;
+    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    image::guess_format(&bytes).ok()?;
+    Some(bytes)
+}
+
+impl App {
+    pub(super) fn missing_cover(self: &Rc<Self>, t: Track) {
+        if !self.windows[6].is_visible()
+            || t.kind != "track"
+            || ytm::missing_artist(&t)
+            || (t.title.trim().is_empty() && t.album.trim().is_empty())
+            || [&t.artist, &t.album, &t.title]
+                .iter()
+                .any(|s| s.len() > 300 || s.contains("://") || s.contains('\\'))
+        {
+            return;
+        }
+        let id = self.play_id.get();
+        let weak = Rc::downgrade(self);
+        self.services.task(
+            async move {
+                let client = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(5))
+                    .build()
+                    .ok()?;
+                for source in [Catalog::Deezer, Catalog::Apple] {
+                    if let Some(bytes) = lookup(&client, source, &t).await {
+                        return Some(bytes);
+                    }
+                }
+                None
+            },
+            move |bytes| {
+                if let Some(app) = weak.upgrade() {
+                    if app.play_id.get() == id && app.now.picture.borrow().is_none() {
+                        app.now
+                            .picture
+                            .replace(bytes.and_then(|b| skin::decode(&b, 2048)));
+                        app.cover.queue_draw();
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn cover_requires_matching_music_and_trusted_image_host() {
+    let t = Track {
+        artist: "Korn".into(),
+        album: "Korn".into(),
+        title: "Ball Tongue".into(),
+        dur: 269000,
+        ..Track::empty()
+    };
+    let mut row = json!({"artist":{"name":"KoЯn"},"album":{"title":"Korn","cover_big":"https://cdn-images.dzcdn.net/images/cover/test.jpg"},"title":"Ball Tongue","duration":269});
+    let matches = |r: &Value| select(Catalog::Deezer, std::slice::from_ref(r), &t).is_some();
+    assert!(matches(&row));
+    row["artist"]["name"] = json!("Other");
+    assert!(!matches(&row));
+    row["artist"]["name"] = json!("Korn");
+    row["album"]["cover_big"] = json!("https://cdn-images.dzcdn.net.example.org/test.jpg");
+    assert!(!matches(&row));
+}

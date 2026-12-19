@@ -1,3 +1,4 @@
+mod artwork;
 mod audio;
 mod catalog;
 mod choose;
@@ -440,7 +441,8 @@ impl App {
         {
             self.comments(true)
         }
-        if self.windows[6].is_visible() || self.cfg.borrow().overlay_lyrics {
+        // Subsonic getSong returns the authoritative tags and cover with the stream.
+        if t.service != 1 && (self.windows[6].is_visible() || self.cfg.borrow().overlay_lyrics) {
             self.update_song(&t);
         }
         if t.service == SP {
@@ -457,12 +459,25 @@ impl App {
         let s = self.services.clone();
         self.services.task(
             async move {
-                let uri = s.resolve(&t).await;
+                let mut t = t;
+                let uri = s.resolve(&mut t).await;
                 (t, uri)
             },
             move |(mut t, uri)| {
                 if app.play_id.get() != id {
                     return;
+                }
+                if t.service == 1 {
+                    {
+                        let mut p = app.p.borrow_mut();
+                        if let Some(i) = p.queue.index() {
+                            p.queue.tracks[i] = t.clone();
+                        }
+                    }
+                    app.refresh_queue();
+                    if app.windows[6].is_visible() || app.cfg.borrow().overlay_lyrics {
+                        app.update_song(&t);
+                    }
                 }
                 if let Some(url) = uri {
                     t.uri = url;

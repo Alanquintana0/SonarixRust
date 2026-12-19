@@ -87,6 +87,26 @@ fn picture(v: &Value) -> String {
         .unwrap_or("")
         .to_owned()
 }
+fn is_stat(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    value.starts_with(|c: char| c.is_ascii_digit())
+        && [
+            " play",
+            " plays",
+            " view",
+            " views",
+            " likes",
+            " subscribers",
+            " songs",
+        ]
+        .iter()
+        .any(|suffix| value.ends_with(suffix))
+}
+
+pub(super) fn missing_artist(t: &Track) -> bool {
+    t.artist.trim().is_empty() || is_stat(&t.artist)
+}
+
 fn item(v: &Value) -> Option<Track> {
     let cols = all(
         &v["flexColumns"],
@@ -130,9 +150,9 @@ fn item(v: &Value) -> Option<Track> {
         &v["thumbnail"]
     });
     let mut who = vec![];
-    let mut sub = text(&v["subtitle"]);
-    for col in cols.iter().skip(1) {
-        let field = &col["text"];
+    let mut sub = String::new();
+    for field in std::iter::once(&v["subtitle"]).chain(cols.iter().skip(1).map(|col| &col["text"]))
+    {
         if !sub.is_empty() {
             sub.push_str(" • ")
         }
@@ -166,7 +186,7 @@ fn item(v: &Value) -> Option<Track> {
                         "song" | "video" | "album" | "artist" | "playlist" | "single" | "ep"
                     )
                     && ms(s).is_none()
-                    && !s.ends_with("views")
+                    && !is_stat(s)
             })
             .unwrap_or("")
             .into()
@@ -253,37 +273,70 @@ pub async fn search(
         .or_else(|| first(&v, "nextContinuationData")["continuation"].as_str())
         .map(String::from);
     let mut out = rows(&v);
-    let ids = out
-        .iter()
-        .filter(|t| t.kind == "track" && (t.album.is_empty() || t.dur == 0))
-        .take(60)
-        .map(|t| &t.id)
-        .collect::<Vec<_>>();
-    if !ids.is_empty() {
-        if let Ok(detail) = api("music/get_queue", json!({"videoIds":ids})).await {
-            for p in all(&detail, "playlistPanelVideoRenderer") {
-                if let Some(t) = out.iter_mut().find(|t| p["videoId"] == t.id) {
-                    if t.dur == 0 {
-                        t.dur = ms(&text(&p["lengthText"])).unwrap_or(0);
-                    }
-                    for run in p["longBylineText"]["runs"].as_array().into_iter().flatten() {
-                        let typ = page(&run["navigationEndpoint"]["browseEndpoint"]);
-                        if let Some(name) = run["text"].as_str() {
-                            if typ.contains("ALBUM") {
-                                t.album = name.into()
-                            } else if typ.contains("ARTIST") && t.artist.is_empty() {
-                                t.artist = name.into()
-                            }
-                        }
-                    }
-                }
+    enrich(&mut out).await;
+    Ok((out, token))
+}
+
+fn apply_detail(t: &mut Track, p: &Value) {
+    if t.title == format!("{} · {}", NAMES[YT], t.id) {
+        let title = text(&p["title"]);
+        if !title.is_empty() {
+            t.title = title;
+        }
+    }
+    if t.dur == 0 {
+        t.dur = ms(&text(&p["lengthText"])).unwrap_or(0);
+    }
+    let mut artists = Vec::new();
+    for run in p["longBylineText"]["runs"].as_array().into_iter().flatten() {
+        let typ = page(&run["navigationEndpoint"]["browseEndpoint"]);
+        if let Some(name) = run["text"].as_str() {
+            if typ.contains("ALBUM") {
+                t.album = name.into();
+            } else if typ.contains("ARTIST") && !is_stat(name) {
+                artists.push(name);
             }
         }
     }
-    Ok((out, token))
+    if missing_artist(t) {
+        t.artist = artists.join(", ");
+        if t.artist.is_empty() {
+            let byline = text(&p["shortBylineText"]);
+            if !is_stat(&byline) {
+                t.artist = byline.trim().trim_end_matches(" - Topic").into();
+            }
+        }
+    }
 }
+
+pub(super) async fn enrich(out: &mut [Track]) {
+    let ids = out
+        .iter()
+        .filter(|t| t.kind == "track" && (missing_artist(t) || t.dur == 0 || t.album.is_empty()))
+        .take(60)
+        .map(|t| &t.id)
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(detail) = api("music/get_queue", json!({"videoIds":ids})).await {
+        for p in all(&detail, "playlistPanelVideoRenderer") {
+            if let Some(t) = out.iter_mut().find(|t| p["videoId"] == t.id) {
+                apply_detail(t, p);
+            }
+        }
+    }
+}
+
 pub async fn browse(id: String) -> Result<Vec<Track>> {
-    Ok(rows(&api("browse", json!({"browseId":id})).await?))
+    let mut tracks = rows(&api("browse", json!({"browseId":id})).await?);
+    if tracks
+        .iter()
+        .any(|t| t.kind == "track" && missing_artist(t))
+    {
+        enrich(&mut tracks).await;
+    }
+    Ok(tracks)
 }
 fn audio_url(s: &str) -> Option<Url> {
     let url = Url::parse(s).ok()?;
@@ -372,6 +425,21 @@ pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
 mod tests {
     use super::*;
     #[test]
+    fn album_play_count_is_not_an_artist() {
+        let mut song = item(&json!({"playlistItemData":{"videoId":"abcdefghijk"},
+            "title":{"simpleText":"Ball Tongue"},"subtitle":{"simpleText":"18M plays • 4:29"}}))
+        .unwrap();
+        assert_eq!(song.artist, "");
+        assert_eq!(song.dur, 269000);
+        song.artist = "18M plays".into();
+        apply_detail(
+            &mut song,
+            &json!({"shortBylineText":{"runs":[{"text":"Korn"}]}}),
+        );
+        assert_eq!(song.artist, "Korn");
+        assert!(!is_stat("21 Savage"));
+    }
+    #[test]
     fn parse_catalog() {
         let v = json!({"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abcdefghijk"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song name"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist name • 3:46"}]}}}]}});
         let songs = rows(&v);
@@ -405,6 +473,14 @@ pub(super) struct Bookmark {
     dur: u64,
 }
 impl Bookmark {
+    pub fn repair(list: &mut [Self], track: &Track) {
+        for b in list.iter_mut().filter(|b| b.id == track.id) {
+            b.title.clone_from(&track.title);
+            b.artist.clone_from(&track.artist);
+            b.album.clone_from(&track.album);
+            b.dur = track.dur;
+        }
+    }
     pub fn update(list: &mut Vec<Self>, t: &Track, on: bool) {
         if t.service != YT || t.kind != "track" {
             return;

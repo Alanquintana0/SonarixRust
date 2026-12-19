@@ -123,9 +123,29 @@ impl Services {
             )),
         }
     }
-    pub async fn resolve(&self, track: &Track) -> Option<url::Url> {
+    pub async fn resolve(&self, track: &mut Track) -> Option<url::Url> {
         if track.service == super::YT {
             return super::ytm::stream(&track.id).await;
+        }
+        if track.service == 1 {
+            let stream = self.nd.stream(&track.id).await.ok()?;
+            let tags = stream.track;
+            if !tags.title.is_empty() {
+                track.title = tags.title;
+            }
+            if !tags.artists.is_empty() {
+                track.artist = tags.artists.join(", ");
+            }
+            if !tags.album.is_empty() {
+                track.album = tags.album;
+            }
+            if tags.dur > 0 {
+                track.dur = tags.dur;
+            }
+            if !tags.img_large.is_empty() {
+                track.cover = tags.img_large;
+            }
+            return self.media_uri(1, &stream.url).await;
         }
         let v = self
             .dispatch(track.service, "stream", vec![json!(track.id)])
@@ -317,8 +337,12 @@ mod tests {
                 .dispatch(1, "findPage", vec![json!("River"), json!("all")])
                 .await
                 .unwrap();
-            let tracks = items(1, &v);
-            let url = services.resolve(&tracks[0]).await.unwrap();
+            let mut tracks = items(1, &v);
+            let server_tags = tracks[0].label();
+            tracks[0].artist.clear();
+            tracks[0].title.clear();
+            let url = services.resolve(&mut tracks[0]).await.unwrap();
+            assert_eq!(tracks[0].label(), server_tags);
             assert_eq!(url.host_str(), Some("127.0.0.1"));
             assert!(url.query().is_none());
             let resp = services.client.get(url.clone()).send().await.unwrap();

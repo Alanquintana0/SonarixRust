@@ -348,9 +348,15 @@ impl App {
         }
     }
     pub fn update_song(self: &Rc<Self>, track: &Track) {
-        let t = track.clone();
+        let mut t = track.clone();
+        let original = t.clone();
         self.song.set_text(&t.title);
-        self.artist.set_text(&t.artist);
+        self.artist
+            .set_text(if t.service == YT && ytm::missing_artist(&t) {
+                ""
+            } else {
+                &t.artist
+            });
         self.now.picture.take();
         self.cover.queue_draw();
         self.set_lyrics("Loading…");
@@ -369,11 +375,22 @@ impl App {
                                 .map(|c| c.data.clone())
                                 .or_else(|| std::fs::read(&m.folder_cover).ok())
                         });
+                        let metadata = tags.as_ref().map(|m| Track {
+                            artist: if m.artist.is_empty() {
+                                m.album_artist.clone()
+                            } else {
+                                m.artist.clone()
+                            },
+                            album: m.album.clone(),
+                            title: m.title.clone(),
+                            dur: m.dur,
+                            ..Track::empty()
+                        });
                         let lyrics = std::fs::read_to_string(file.with_extension("lrc"))
                             .ok()
                             .or_else(|| tags.map(|m| m.lyrics))
                             .unwrap_or_default();
-                        (lyrics, pic)
+                        (lyrics, pic, metadata)
                     })
                     .await
                     .unwrap_or_default();
@@ -384,8 +401,15 @@ impl App {
                     None
                 };
                 if matches!(t.service, YT | SP | 5) {
+                    // Older bookmarks may have a play count instead of the artist.
+                    let repaired = if t.service == YT && (ytm::missing_artist(&t) || t.dur == 0) {
+                        ytm::enrich(std::slice::from_mut(&mut t)).await;
+                        (!ytm::missing_artist(&t)).then(|| t.clone())
+                    } else {
+                        None
+                    };
                     let text = lyrics::public_lyrics(&s.client, &t).await;
-                    return (text, artwork);
+                    return (text, artwork, repaired);
                 }
                 if matches!(t.service, 1 | 2) {
                     if let Ok(v) = s.dispatch(t.service, "lyrics", vec![json!(t.id)]).await {
@@ -397,20 +421,44 @@ impl App {
                                 .unwrap_or_default()
                                 .to_owned(),
                             artwork,
+                            None,
                         );
                     }
                 }
-                (String::new(), artwork)
+                (String::new(), artwork, None)
             },
-            move |(lyrics, pic)| {
+            move |(lyrics, pic, repaired)| {
                 if weak.upgrade().is_none_or(|a| a.play_id.get() != id) {
                     return;
                 }
                 if let Some(a) = weak.upgrade() {
+                    let metadata = repaired.as_ref().unwrap_or(&original).clone();
+                    if let Some(track) = repaired.filter(|track| track.service == YT) {
+                        a.song.set_text(&track.title);
+                        a.artist.set_text(&track.artist);
+                        {
+                            let mut cfg = a.cfg.borrow_mut();
+                            ytm::Bookmark::repair(&mut cfg.yt_recent, &track);
+                            ytm::Bookmark::repair(&mut cfg.yt_favorites, &track);
+                        }
+                        let mut p = a.p.borrow_mut();
+                        if let Some(i) = p.queue.index() {
+                            let current = &mut p.queue.tracks[i];
+                            if current.service == YT && current.id == track.id {
+                                current.title = track.title;
+                                current.artist = track.artist;
+                                current.dur = track.dur;
+                                current.album = track.album;
+                            }
+                        }
+                    }
                     a.now
                         .picture
                         .replace(pic.and_then(|b| skin::decode(&b, 4096)));
                     a.cover.queue_draw();
+                    if a.now.picture.borrow().is_none() {
+                        a.missing_cover(metadata);
+                    }
                     if a.timing.revision.get() == revision {
                         a.set_lyrics(&lyrics);
                     }

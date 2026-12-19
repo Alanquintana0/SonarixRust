@@ -317,49 +317,105 @@ fn fill_index(text: &str, elapsed: i64, gap: Option<i64>) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track) -> String {
-    let mut plain = String::new();
-    if !t.artist.trim().is_empty() && !t.title.trim().is_empty() {
-        let request = client
-            .get("https://lrclib.net/api/search")
-            .timeout(Duration::from_secs(6))
-            .query(&[("track_name", &t.title), ("artist_name", &t.artist)]);
-        if let Ok(Value::Array(rows)) = catalog::request(request).await {
-            let best = rows
-                .iter()
-                .filter(|r| {
-                    r["trackName"]
-                        .as_str()
-                        .is_some_and(|s| s.trim().eq_ignore_ascii_case(t.title.trim()))
-                })
-                .filter_map(|r| {
-                    let delta = (r["duration"].as_f64()? * 1000.) as u64;
-                    let delta = delta.abs_diff(t.dur);
-                    if t.dur > 0 && delta > 5000 {
-                        return None;
-                    }
-                    let sync = r["syncedLyrics"].as_str().unwrap_or_default();
-                    let timed = !parse(sync).is_empty();
-                    let value = if timed {
-                        sync
-                    } else {
-                        r["plainLyrics"].as_str()?
-                    };
-                    Some((!timed, delta, value))
-                })
-                .min_by_key(|&(plain, delta, _)| (plain, delta));
-            if let Some((false, _, text)) = best {
-                return text.into();
+// LRCLIB sometimes lists several studio, live and excerpt versions together.
+fn best_match<'a>(rows: &'a [Value], t: &Track, artist_known: bool) -> Option<&'a str> {
+    let mut candidate_artist = None;
+    let mut best = None;
+    for row in rows {
+        let eq = |key: &str, value: &str| {
+            row[key]
+                .as_str()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case(value.trim()))
+        };
+        if !eq("trackName", &t.title) {
+            continue;
+        }
+        let delta = if t.dur == 0 {
+            // Keep provider order instead of treating zero as a target duration.
+            0
+        } else if let Some(seconds) = row["duration"].as_f64() {
+            ((seconds * 1000.) as u64).abs_diff(t.dur)
+        } else {
+            continue;
+        };
+        if delta > 5000 {
+            continue;
+        }
+        if !artist_known {
+            // Title alone is ambiguous. Require a near-exact length and one artist.
+            if t.dur == 0 || delta > 2000 {
+                continue;
             }
-            if let Some((_, _, text)) = best {
-                plain = text.into()
+            let Some(name) = row["artistName"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            if !eq("artistName", candidate_artist.get_or_insert(name)) {
+                return None;
+            }
+        }
+        let synced = row["syncedLyrics"]
+            .as_str()
+            .filter(|s| !parse(s).is_empty());
+        let Some(value) = synced
+            .or_else(|| row["plainLyrics"].as_str())
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let score = (
+            synced.is_none(),
+            artist_known && !eq("artistName", &t.artist),
+            delta,
+            !t.album.is_empty() && !eq("albumName", &t.album),
+        );
+        if best.is_none_or(|(old, _)| score < old) {
+            best = Some((score, value));
+        }
+    }
+    best.map(|(_, text)| text)
+}
+
+pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track) -> String {
+    let artist_known = !t.artist.trim().is_empty() && !(t.service == YT && ytm::missing_artist(t));
+    if !t.title.trim().is_empty() && (artist_known || t.dur > 0) {
+        let mut request = client
+            .get("https://lrclib.net/api/search")
+            .header("User-Agent", concat!("Soranix/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(8))
+            .query(&[("track_name", t.title.trim())]);
+        if artist_known {
+            request = request.query(&[("artist_name", t.artist.trim())]);
+        }
+        if let Ok(Value::Array(rows)) = catalog::request(request).await {
+            if let Some(text) = best_match(&rows, t, artist_known) {
+                return text.into();
             }
         }
     }
-    if t.service == YT && plain.is_empty() {
+    if t.service == YT {
         return ytm::lyrics(&t.id).await.unwrap_or_default();
     }
-    plain
+    String::new()
+}
+
+#[test]
+fn match_versions_without_preferring_a_short_clip() {
+    let mut t = Track::empty();
+    t.title = "Ball Tongue".into();
+    t.artist = "Korn".into();
+    let mut rows = vec![
+        json!({"trackName":"Ball Tongue","artistName":"Korn","duration":269,"plainLyrics":"plain"}),
+        json!({"trackName":"Ball Tongue","artistName":"Korn","duration":269,"syncedLyrics":"[00:42.24] timed"}),
+        json!({"trackName":"Ball Tongue","artistName":"Korn","duration":5,"syncedLyrics":"[00:01] clip"}),
+    ];
+    assert_eq!(best_match(&rows, &t, true), Some("[00:42.24] timed"));
+    assert!(best_match(&rows, &t, false).is_none());
+    t.dur = 269000;
+    assert_eq!(best_match(&rows, &t, false), Some("[00:42.24] timed"));
+    rows.push(json!({"trackName":"Ball Tongue","artistName":"Other","duration":269,"syncedLyrics":"[00:00] other"}));
+    assert!(best_match(&rows, &t, false).is_none());
+    t.dur = 240000;
+    assert!(best_match(&rows, &t, true).is_none());
 }
 
 #[test]
@@ -427,7 +483,13 @@ impl App {
                         let distance = (r["duration"].as_f64().unwrap_or_default() * 1000.0) as u64;
                         Some((distance.abs_diff(t.dur), text))
                     })
-                    .min_by_key(|(delta, text)| (*delta > 5000, parse(text).is_empty(), *delta));
+                    .min_by_key(|(delta, text)| {
+                        (
+                            t.dur != 0 && *delta > 5000,
+                            parse(text).is_empty(),
+                            if t.dur == 0 { 0 } else { *delta },
+                        )
+                    });
                 if let Some((_, text)) = best {
                     a.set_lyrics(text);
                     a.status("Lyrics from LRCLIB")

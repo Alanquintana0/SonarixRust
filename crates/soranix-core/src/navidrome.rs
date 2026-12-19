@@ -340,7 +340,11 @@ impl NavidromeClient {
             })
             .unwrap_or_default();
         if artists.is_empty() {
-            let fallback = val_str(s.get("artist").or_else(|| s.get("displayArtist")));
+            let fallback = ["artist", "displayArtist", "albumArtist", "displayAlbumArtist"]
+                .iter()
+                .map(|key| val_str(s.get(*key)))
+                .find(|value| !value.trim().is_empty())
+                .unwrap_or_default();
             if !fallback.is_empty() {
                 artists.push(fallback);
             }
