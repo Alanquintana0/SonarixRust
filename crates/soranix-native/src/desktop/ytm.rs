@@ -434,11 +434,9 @@ fn is_drc(format: &Value) -> bool {
     mime.to_ascii_lowercase().contains("drc") || track_id.to_ascii_lowercase().contains("drc")
 }
 
-async fn player_direct(
-    id: &str,
-    client_ctx: Value,
-    user_agent: &str,
-) -> Option<Url> {
+const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+async fn player_direct(id: &str) -> Option<Url> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(6))
@@ -448,12 +446,25 @@ async fn player_direct(
         "videoId": id,
         "contentCheckOk": true,
         "racyCheckOk": true,
-        "context": { "client": client_ctx }
+        "context": {
+            "client": {
+                "clientName": "VISIONOS",
+                "clientVersion": "1.02",
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "userAgent": VISIONOS_UA,
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471",
+                "hl": "en"
+            }
+        }
     });
     let v = catalog::request(
         client
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .header(reqwest::header::USER_AGENT, user_agent)
+            .header(reqwest::header::USER_AGENT, VISIONOS_UA)
+            .header("X-YouTube-Client-Name", "101")
+            .header("X-YouTube-Client-Version", "1.02")
             .json(&body),
     )
     .await
@@ -489,35 +500,7 @@ pub async fn stream(id: &str) -> Option<Url> {
     if let Some(cached) = cache_get(id) {
         return Some(cached);
     }
-    let vr = player_direct(
-        id,
-        json!({
-            "clientName": "ANDROID_VR",
-            "clientVersion": "1.60.19",
-            "deviceMake": "Oculus",
-            "deviceModel": "Quest 3",
-            "osName": "Android",
-            "osVersion": "12L",
-            "androidSdkVersion": 32,
-            "hl": "en"
-        }),
-        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-    );
-    let ios = player_direct(
-        id,
-        json!({
-            "clientName": "IOS",
-            "clientVersion": "20.10.4",
-            "deviceMake": "Apple",
-            "deviceModel": "iPhone16,2",
-            "osName": "iPhone",
-            "osVersion": "18.3.2.22D82",
-            "hl": "en"
-        }),
-        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-    );
-    let (r_vr, r_ios) = tokio::join!(vr, ios);
-    if let Some(url) = r_vr.or(r_ios) {
+    if let Some(url) = player_direct(id).await {
         cache_put(id, &url);
         return Some(url);
     }
@@ -588,8 +571,6 @@ pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
         "--no-warnings",
         "--socket-timeout",
         "8",
-        "--extractor-args",
-        "youtube:player_client=android_vr,ios,tv,web",
         "-f",
         format,
         "--get-url",

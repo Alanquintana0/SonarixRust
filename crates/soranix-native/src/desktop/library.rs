@@ -907,6 +907,7 @@ impl App {
                 "Search Navidrome",
                 "Discover new music",
                 "Your library",
+                "All songs",
                 "Starred songs",
                 "Starred albums",
                 "Starred artists",
@@ -1134,6 +1135,9 @@ impl App {
             "Discover new music" if self.svc() == SP => self.spotify_discover(),
             "Discover new music" => self.remote("home", vec![], name, false),
             "Discover podcasts" if self.svc() == SP => self.spotify_discover_podcasts("podcast"),
+            "All songs" if self.svc() == 1 => {
+                self.remote("allSongs", vec![Value::Null], "All songs", false)
+            }
             "Starred songs" => self.remote("liked", vec![], name, false),
             "Starred albums" | "Starred artists" => self.remote("starredMore", vec![], name, false),
             "Open track link…" => self.prompt_link(),
@@ -1388,6 +1392,12 @@ impl App {
                 },
             );
             self.sort_rows()
+        } else if more
+            && self.svc() == 1
+            && self.lib.heading.text() == "All songs"
+        {
+            let next = self.lib.next.take();
+            self.remote("allSongs", vec![json!(next)], "All songs", true);
         } else if more
             && self.svc() == 1
             && self

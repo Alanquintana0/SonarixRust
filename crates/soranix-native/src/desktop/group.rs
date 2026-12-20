@@ -6,14 +6,24 @@ pub(super) struct WindowGroup {
     comments: Cell<bool>,
     background: Cell<bool>,
     raising: Cell<bool>,
+    last_raise: Cell<Option<std::time::Instant>>,
 }
 impl App {
     fn raise_group(&self, focused: usize) {
-        if self.group.background.get() || self.group.raising.replace(true) {
+        if self.group.background.get() || self.group.raising.get() {
             return;
         }
+        if let Some(last) = self.group.last_raise.get() {
+            if last.elapsed() < Duration::from_millis(250) {
+                return;
+            }
+        }
+        self.group.raising.set(true);
+        self.group.last_raise.set(Some(std::time::Instant::now()));
+        let ts = gtk::current_event_time();
         for (i, w) in self.windows.iter().enumerate() {
             if i != focused && w.is_visible() {
+                w.present_with_time(ts);
                 if let Some(gw) = w.window() {
                     gw.raise();
                 }
@@ -21,6 +31,7 @@ impl App {
         }
         if let Some(w) = self.now.comments.get() {
             if w.is_visible() {
+                w.present_with_time(ts);
                 if let Some(gw) = w.window() {
                     gw.raise();
                 }
@@ -28,6 +39,7 @@ impl App {
         }
         if let Some(w) = self.windows.get(focused) {
             if w.is_visible() {
+                w.present_with_time(ts);
                 if let Some(gw) = w.window() {
                     gw.raise();
                 }
@@ -92,6 +104,11 @@ impl App {
     }
     pub(super) fn connect_window_group(self: &Rc<Self>) {
         let main = &self.windows[0];
+        if main.display().type_().name() == "GdkWaylandDisplay" {
+            for w in &self.windows[1..] {
+                w.set_transient_for(Some(main));
+            }
+        }
         let weak = Rc::downgrade(self);
         main.connect_window_state_event(move |_, e| {
             if e.changed_mask().contains(WindowState::ICONIFIED) {

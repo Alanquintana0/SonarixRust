@@ -553,6 +553,43 @@ impl NavidromeClient {
         })
     }
 
+    pub async fn all_songs(&self, next: Option<&str>) -> CoreResult<PageResult> {
+        const ALL_PAGE: usize = 200;
+        let l = self
+            .load()
+            .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
+        let off: usize = next.and_then(|s| s.parse().ok()).unwrap_or(0);
+        let page_s = ALL_PAGE.to_string();
+        let res = self
+            .call_with(
+                &l,
+                "search3",
+                &[
+                    ("query", String::new()),
+                    ("songCount", page_s),
+                    ("songOffset", off.to_string()),
+                    ("albumCount", "0".to_string()),
+                    ("artistCount", "0".to_string()),
+                ],
+            )
+            .await?;
+        let sr = res.get("searchResult3").unwrap_or(&Value::Null);
+        let items: Vec<Value> = self
+            .map_songs(&l, sr.get("song"))
+            .into_iter()
+            .map(|t| json!(t))
+            .collect();
+        let next_tok = if items.len() >= ALL_PAGE {
+            Some((off + ALL_PAGE).to_string())
+        } else {
+            None
+        };
+        Ok(PageResult {
+            items,
+            next: next_tok,
+        })
+    }
+
     pub async fn home(&self) -> CoreResult<Vec<Shelf>> {
         let l = self
             .load()
@@ -1156,6 +1193,10 @@ impl NavidromeClient {
                 Ok(serde_json::to_value(
                     self.find_page(&str_arg(0), &str_arg(1), next).await?,
                 )?)
+            }
+            "allSongs" => {
+                let next = args.get(0).and_then(Value::as_str);
+                Ok(serde_json::to_value(self.all_songs(next).await?)?)
             }
             "home" => Ok(serde_json::to_value(self.home().await?)?),
             "shelfMore" => {
