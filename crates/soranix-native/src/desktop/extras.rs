@@ -244,18 +244,22 @@ impl App {
     pub(super) fn change_skin(&self, name: &str) {
         match skin::load(name) {
             Ok(mut art) => {
-                if !art.contains_key("gen")
-                    || !art.contains_key("eqmain")
-                    || !art.contains_key("pledit")
-                {
+                if !art.contains_key("eqmain") || !art.contains_key("pledit") {
                     if let Ok(fallback) = skin(SKINS[0].1) {
                         for (key, v) in fallback {
-                            art.entry(key).or_insert(v);
+                            if !matches!(key.as_str(), "gen" | "genex") {
+                                art.entry(key).or_insert(v);
+                            }
                         }
                     }
                 }
-                self.p.borrow_mut().classic = name == "Soranix";
-                self.p.borrow_mut().art = art;
+                let regions = skin::load_regions(name);
+                {
+                    let mut p = self.p.borrow_mut();
+                    p.classic = name == "Soranix";
+                    p.art = art;
+                    p.regions = regions;
+                }
                 self.cfg.borrow_mut().skin = name.to_owned();
                 self.theme()
             }

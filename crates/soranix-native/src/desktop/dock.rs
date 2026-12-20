@@ -168,9 +168,13 @@ impl App {
         if i == 0 {
             self.p.borrow_mut().shaded = states.contains_key(&0);
         }
+        drop(states);
         view.set_size_request(width, height);
         win.resize(width, height);
         view.queue_draw();
+        if matches!(i, 0 | 4) {
+            self.apply_window_shapes();
+        }
     }
 }
 #[test]

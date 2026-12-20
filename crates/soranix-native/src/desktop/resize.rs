@@ -212,5 +212,8 @@ impl App {
         self.views[i].set_size_request(w, h);
         self.windows[i].resize(w, h);
         self.views[i].queue_draw();
+        if matches!(i, 0 | 4) {
+            self.apply_window_shapes();
+        }
     }
 }

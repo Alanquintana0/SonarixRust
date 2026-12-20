@@ -218,6 +218,7 @@ struct Player {
     external: Option<media::External>,
     classic: bool,
     art: skin::Sheets,
+    regions: skin::SkinRegion,
     a: audio::Audio,
     queue: Queue,
     vol: f64,
@@ -733,6 +734,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default();
     cfg.allowed.retain(|i| *i < NAMES.len());
     let art = skin::load(&cfg.skin).or_else(|_| skin(SKINS[0].1))?;
+    let regions = skin::load_regions(&cfg.skin);
     let mut queue = Queue::default();
     queue.shuffle = cfg.shuffle;
     queue.repeat = cfg.repeat;
@@ -750,6 +752,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         logo: cfg.logo,
         classic: cfg.skin == "Soranix",
         art,
+        regions,
         a: audio::Audio::new(false)?,
         queue,
         attenuation: 1.,

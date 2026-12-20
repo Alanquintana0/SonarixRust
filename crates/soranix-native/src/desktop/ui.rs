@@ -148,30 +148,108 @@ pub fn frame(p: &Player, c: &cairo::Context, title: &str, w: i32, h: i32) {
     if p.classic && w > 275 {
         return super::classic::frame(p, c, title, w, h);
     }
-    let b = skin::blitter(&p.art, c);
-    for i in (0..w).step_by(25) {
-        b("gen", 104, 0, 25, 20, i, 0);
-        b("gen", 127, 72, 25, 14, i, h - 14)
+    let pal = skin::palette(&p.art);
+    let rgb = |[r, g, b]: [u8; 3]| (r as f64 / 255., g as f64 / 255., b as f64 / 255.);
+    if p.art.contains_key("gen") {
+        let b = skin::blitter(&p.art, c);
+        for i in (0..w).step_by(25) {
+            b("gen", 104, 0, 25, 20, i, 0);
+            b("gen", 127, 72, 25, 14, i, h - 14)
+        }
+        for i in (20..h - 14).step_by(29) {
+            b("gen", 127, 42, 11, 29, 0, i);
+            b("gen", 139, 42, 8, 29, w - 8, i)
+        }
+        b("gen", 0, 0, 25, 20, 0, 0);
+        b("gen", 130, 0, 25, 20, w - 25, 0);
+        b("gen", 0, 42, 125, 14, 0, h - 14);
+        b("gen", 0, 57, 125, 14, w - 125, h - 14);
+        b("gen", 148, 42, 9, 9, w - 11, 3);
+        c.select_font_face("Arial", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        c.set_font_size(if w > 275 { 14. } else { 9. });
+        let width = c.text_extents(title).map(|t| t.width()).unwrap_or(100.);
+        let x = (w as f64 - width) / 2.;
+        let (pr, pg, pb) = rgb(pal.panel);
+        c.set_source_rgb(pr * 0.72, pg * 0.72, pb * 0.72);
+        c.rectangle(x - 6., 1., width + 12., if w > 275 { 20. } else { 12. });
+        let _ = c.fill();
+        let (lr, lg, lb) = rgb(pal.label);
+        c.set_source_rgb(lr, lg, lb);
+        c.move_to(x, if w > 275 { 16. } else { 12. });
+        let _ = c.show_text(title);
+        return;
     }
-    for i in (20..h - 14).step_by(29) {
-        b("gen", 127, 42, 11, 29, 0, i);
-        b("gen", 139, 42, 8, 29, w - 8, i)
-    }
-    b("gen", 0, 0, 25, 20, 0, 0);
-    b("gen", 130, 0, 25, 20, w - 25, 0);
-    b("gen", 0, 42, 125, 14, 0, h - 14);
-    b("gen", 0, 57, 125, 14, w - 125, h - 14);
-    b("gen", 148, 42, 9, 9, w - 11, 3);
-    c.select_font_face("Arial", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    c.set_font_size(if w > 275 { 14. } else { 9. });
-    let width = c.text_extents(title).map(|t| t.width()).unwrap_or(100.);
-    let x = (w as f64 - width) / 2.;
-    c.set_source_rgb(0.17, 0.17, 0.24);
-    c.rectangle(x - 6., 1., width + 12., if w > 275 { 20. } else { 12. });
+    // Skin has no gen.bmp: draw a matching beveled frame from its sampled palette.
+    let (pr, pg, pb) = rgb(pal.panel);
+    let (hr, hg, hb) = rgb(pal.head);
+    let (hir, hig, hib) = rgb(pal.border_hi);
+    let (lor, log, lob) = rgb(pal.border_lo);
+    let (lr, lg, lb) = rgb(pal.label);
+    let wf = w as f64;
+    let hf = h as f64;
+    // Outer body fill (titlebar + rails + bottom bar)
+    c.set_source_rgb(pr, pg, pb);
+    c.rectangle(0., 0., wf, 20.);
+    c.rectangle(0., 20., 11., (hf - 34.).max(0.));
+    c.rectangle(wf - 8., 20., 8., (hf - 34.).max(0.));
+    c.rectangle(0., hf - 14., wf, 14.);
     let _ = c.fill();
-    c.set_source_rgb(0.62, 0.65, 0.78);
-    c.move_to(x, if w > 275 { 16. } else { 12. });
+    // Titlebar subtle gradient
+    let grad = cairo::LinearGradient::new(0., 0., 0., 20.);
+    grad.add_color_stop_rgb(0., hir * 0.85, hig * 0.85, hib * 0.85);
+    grad.add_color_stop_rgb(0.45, hr, hg, hb);
+    grad.add_color_stop_rgb(1., lor * 0.9, log * 0.9, lob * 0.9);
+    let _ = c.set_source(&grad);
+    c.rectangle(1., 1., wf - 2., 18.);
+    let _ = c.fill();
+    // Outer 3D bevel
+    c.set_line_width(1.);
+    c.set_source_rgb(hir, hig, hib);
+    c.move_to(0.5, hf - 0.5);
+    c.line_to(0.5, 0.5);
+    c.line_to(wf - 0.5, 0.5);
+    let _ = c.stroke();
+    c.set_source_rgb(lor, log, lob);
+    c.move_to(wf - 0.5, 0.5);
+    c.line_to(wf - 0.5, hf - 0.5);
+    c.line_to(0.5, hf - 0.5);
+    let _ = c.stroke();
+    // Title text + Winamp-style decorative horizontal bars
+    c.select_font_face("Arial", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    c.set_font_size(if w > 275 { 13. } else { 9. });
+    let width = c.text_extents(title).map(|t| t.width()).unwrap_or(100.);
+    let tx = (wf - width) / 2.;
+    for (x0, x1) in [(12., tx - 10.), (tx + width + 10., wf - 18.)] {
+        if x1 > x0 + 6. {
+            for dy in [6.5, 10.5, 14.5] {
+                c.set_source_rgb(hir, hig, hib);
+                c.move_to(x0, dy);
+                c.line_to(x1, dy);
+                let _ = c.stroke();
+                c.set_source_rgb(lor, log, lob);
+                c.move_to(x0, dy + 1.);
+                c.line_to(x1, dy + 1.);
+                let _ = c.stroke();
+            }
+        }
+    }
+    c.set_source_rgb(lr, lg, lb);
+    c.move_to(tx, if w > 275 { 15. } else { 12. });
     let _ = c.show_text(title);
+    // Beveled close button at (w - 11, 3, 9, 9)
+    let bx = wf - 12.;
+    c.set_source_rgb(pr, pg, pb);
+    c.rectangle(bx, 4., 9., 9.);
+    let _ = c.fill();
+    c.set_source_rgb(hir, hig, hib);
+    c.rectangle(bx + 0.5, 4.5, 8., 8.);
+    let _ = c.stroke();
+    c.set_source_rgb(lr, lg, lb);
+    c.move_to(bx + 2.5, 6.5);
+    c.line_to(bx + 6.5, 10.5);
+    c.move_to(bx + 6.5, 6.5);
+    c.line_to(bx + 2.5, 10.5);
+    let _ = c.stroke();
 }
 pub fn workarea() -> gtk::gdk::Rectangle {
     gtk::gdk::Display::default()
@@ -180,14 +258,43 @@ pub fn workarea() -> gtk::gdk::Rectangle {
         .unwrap_or_else(|| gtk::gdk::Rectangle::new(0, 0, 1366, 768))
 }
 impl App {
+    pub fn apply_window_shapes(&self) {
+        let p = self.p.borrow();
+        let rolled = self.rolls.borrow();
+        for (idx, polys, base_h) in [
+            (
+                0usize,
+                if p.shaded {
+                    &p.regions.windowshade
+                } else {
+                    &p.regions.normal
+                },
+                if p.shaded { 14 } else { 116 },
+            ),
+            (
+                4usize,
+                if rolled.contains_key(&4) {
+                    &p.regions.equalizer_ws
+                } else {
+                    &p.regions.equalizer
+                },
+                if rolled.contains_key(&4) { 14 } else { 116 },
+            ),
+        ] {
+            let Some(win) = self.windows.get(idx) else {
+                continue;
+            };
+            let w = self.views[idx].width_request();
+            let h = self.views[idx].height_request();
+            let shape = skin::build_shape_region(polys, 275, base_h, w, h);
+            win.shape_combine_region(shape.as_ref());
+            win.input_shape_combine_region(shape.as_ref());
+        }
+    }
     pub fn theme(&self) {
         self.apply_lyrics_theme();
         let p = self.p.borrow();
-        let sample = |x, default: &str| {
-            skin::pixel(&p.art, "genex", x, 0)
-                .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
-                .unwrap_or_else(|| default.into())
-        };
+        let pal = skin::palette(&p.art);
         let css = include_str!("player.css")
             .replace(
                 "CLASSIC_PANEL",
@@ -207,14 +314,16 @@ impl App {
             )
             .replace("CLASSIC_INK", if p.classic { "#1b2031" } else { "LABEL" })
             .replace("ACCENT", COLORS[p.service])
-            .replace("PANEL", &sample(52, "#393952"))
-            .replace("FIELD", &sample(48, "#000000"))
-            .replace("HEADBG", &sample(62, "#494972"))
-            .replace("LABEL", &sample(64, "#ffffff"))
-            .replace("SELECTED", &sample(60, "#0000c6"));
+            .replace("PANEL", &skin::hex(pal.panel))
+            .replace("FIELD", &skin::hex(pal.field))
+            .replace("HEADBG", &skin::hex(pal.head))
+            .replace("LABEL", &skin::hex(pal.label))
+            .replace("SELECTED", &skin::hex(pal.selected));
+        drop(p);
         if let Err(e) = self.css.load_from_data(css.as_bytes()) {
             eprintln!("{e}")
         }
+        self.apply_window_shapes();
         self.redraw();
     }
     pub fn layout(&self, restore: bool) {
@@ -297,6 +406,8 @@ impl App {
         let mut p = self.p.borrow_mut();
         p.list_visible = self.windows[2].is_visible();
         p.eq_visible = self.windows[4].is_visible();
+        drop(p);
+        self.apply_window_shapes();
     }
     pub fn setup(self: &Rc<Self>) {
         self.connect_window_group();

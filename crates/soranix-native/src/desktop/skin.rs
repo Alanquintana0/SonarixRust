@@ -26,6 +26,285 @@ pub const SKINS: &[(&str, &[u8])] = &[
     ),
 ];
 pub type Sheets = HashMap<String, Pixbuf>;
+
+#[derive(Clone, Debug, Default)]
+pub struct SkinRegion {
+    pub normal: Vec<Vec<(i32, i32)>>,
+    pub windowshade: Vec<Vec<(i32, i32)>>,
+    pub equalizer: Vec<Vec<(i32, i32)>>,
+    pub equalizer_ws: Vec<Vec<(i32, i32)>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SkinPalette {
+    pub panel: [u8; 3],
+    pub head: [u8; 3],
+    pub field: [u8; 3],
+    pub label: [u8; 3],
+    pub selected: [u8; 3],
+    pub border_hi: [u8; 3],
+    pub border_lo: [u8; 3],
+}
+
+fn shift_rgb([r, g, b]: [u8; 3], delta: i16) -> [u8; 3] {
+    [
+        (r as i16 + delta).clamp(0, 255) as u8,
+        (g as i16 + delta).clamp(0, 255) as u8,
+        (b as i16 + delta).clamp(0, 255) as u8,
+    ]
+}
+
+pub fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn parse_nums(s: &str) -> Vec<i32> {
+    s.split(|c: char| !c.is_ascii_digit() && c != '-')
+        .filter(|tok| !tok.is_empty())
+        .filter_map(|tok| tok.parse::<i32>().ok())
+        .collect()
+}
+
+pub fn parse_region_txt(text: &str) -> SkinRegion {
+    let mut out = SkinRegion::default();
+    let mut section = String::new();
+    let mut counts: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut points: HashMap<String, Vec<i32>> = HashMap::new();
+    for raw in text.lines() {
+        let line = raw.split([';', '#']).next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let vals = parse_nums(v);
+        if key == "numpoints" {
+            counts
+                .entry(section.clone())
+                .or_default()
+                .extend(vals.into_iter().filter(|&n| n >= 3).map(|n| n as usize));
+        } else if key == "pointlist" {
+            points.entry(section.clone()).or_default().extend(vals);
+        }
+    }
+    let build = |sec: &str| -> Vec<Vec<(i32, i32)>> {
+        let Some(ns) = counts.get(sec) else {
+            return vec![];
+        };
+        let Some(pts) = points.get(sec) else {
+            return vec![];
+        };
+        let mut polys = vec![];
+        let mut idx = 0usize;
+        for &n in ns {
+            if idx + n * 2 > pts.len() {
+                break;
+            }
+            let mut poly = Vec::with_capacity(n);
+            for k in 0..n {
+                poly.push((pts[idx + k * 2], pts[idx + k * 2 + 1]));
+            }
+            idx += n * 2;
+            polys.push(poly);
+        }
+        polys
+    };
+    out.normal = build("normal");
+    out.windowshade = build("windowshade");
+    out.equalizer = build("equalizer");
+    out.equalizer_ws = build("equalizerws");
+    out
+}
+
+pub fn region_from_bytes(bytes: &[u8]) -> SkinRegion {
+    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return SkinRegion::default();
+    };
+    for i in 0..z.len() {
+        let Ok(f) = z.by_index(i) else {
+            continue;
+        };
+        let name = f
+            .name()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name == "region.txt" {
+            let mut text = String::new();
+            if f.take(512 * 1024).read_to_string(&mut text).is_ok() {
+                return parse_region_txt(&text);
+            }
+        }
+    }
+    SkinRegion::default()
+}
+
+pub fn load_regions(name: &str) -> SkinRegion {
+    if name == "Soranix" {
+        return SkinRegion::default();
+    }
+    if let Some((_, data)) = SKINS.iter().find(|(n, _)| *n == name) {
+        return region_from_bytes(data);
+    }
+    if !name.to_lowercase().ends_with(".wsz") || name.contains(['/', '\\']) {
+        return SkinRegion::default();
+    }
+    let path = super::root().join("skins").join(name);
+    if let Ok(bytes) = std::fs::read(path) {
+        return region_from_bytes(&bytes);
+    }
+    SkinRegion::default()
+}
+
+pub fn build_shape_region(
+    polys: &[Vec<(i32, i32)>],
+    base_w: i32,
+    base_h: i32,
+    w: i32,
+    h: i32,
+) -> Option<cairo::Region> {
+    if polys.is_empty() || w <= 0 || h <= 0 || base_w <= 0 || base_h <= 0 {
+        return None;
+    }
+    let mut surface = cairo::ImageSurface::create(cairo::Format::A8, w, h).ok()?;
+    {
+        let c = cairo::Context::new(&surface).ok()?;
+        let sx = w as f64 / base_w as f64;
+        let sy = h as f64 / base_h as f64;
+        c.set_source_rgba(1., 1., 1., 1.);
+        for poly in polys {
+            if let Some(&(x0, y0)) = poly.first() {
+                c.move_to(x0 as f64 * sx, y0 as f64 * sy);
+                for &(x, y) in &poly[1..] {
+                    c.line_to(x as f64 * sx, y as f64 * sy);
+                }
+                c.close_path();
+            }
+        }
+        let _ = c.fill();
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let data = surface.data().ok()?;
+    let region = cairo::Region::create();
+    let mut any = false;
+    for y in 0..h {
+        let row = &data[y as usize * stride..y as usize * stride + w as usize];
+        let mut x = 0i32;
+        while x < w {
+            while x < w && row[x as usize] < 128 {
+                x += 1;
+            }
+            let start = x;
+            while x < w && row[x as usize] >= 128 {
+                x += 1;
+            }
+            if x > start {
+                any = true;
+                let _ = region.union_rectangle(&cairo::RectangleInt::new(start, y, x - start, 1));
+            }
+        }
+    }
+    any.then_some(region)
+}
+
+pub fn palette(art: &Sheets) -> SkinPalette {
+    if art.contains_key("genex") {
+        let panel = pixel(art, "genex", 52, 0).unwrap_or([0x39, 0x39, 0x52]);
+        let field = pixel(art, "genex", 48, 0).unwrap_or([0x00, 0x00, 0x00]);
+        let head = pixel(art, "genex", 62, 0).unwrap_or([0x49, 0x49, 0x72]);
+        let label = pixel(art, "genex", 64, 0).unwrap_or([0xff, 0xff, 0xff]);
+        let selected = pixel(art, "genex", 60, 0).unwrap_or([0x00, 0x00, 0xc6]);
+        return SkinPalette {
+            panel,
+            head,
+            field,
+            label,
+            selected,
+            border_hi: shift_rgb(panel, 44),
+            border_lo: shift_rgb(panel, -44),
+        };
+    }
+    // Sample frame colors from the skin's own pledit/main bitmaps when genex is absent.
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    let mut best_sat = (0u16, [0x4a, 0x42, 0x38]);
+    let sample_from = |key: &str, coords: &[(i32, i32)], sum: &mut [u64; 3], count: &mut u64, best: &mut (u16, [u8; 3])| {
+        for &(x, y) in coords {
+            if let Some(rgb) = pixel(art, key, x, y) {
+                let lum = (rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3;
+                if (24..=225).contains(&lum) {
+                    sum[0] += rgb[0] as u64;
+                    sum[1] += rgb[1] as u64;
+                    sum[2] += rgb[2] as u64;
+                    *count += 1;
+                }
+                let maxc = rgb[0].max(rgb[1]).max(rgb[2]) as u16;
+                let minc = rgb[0].min(rgb[1]).min(rgb[2]) as u16;
+                let sat = maxc - minc;
+                if sat > best.0 && maxc > 60 {
+                    *best = (sat, rgb);
+                }
+            }
+        }
+    };
+    sample_from(
+        "pledit",
+        &[(6, 45), (6, 55), (14, 10), (30, 10), (130, 10), (60, 75), (100, 80)],
+        &mut sum,
+        &mut count,
+        &mut best_sat,
+    );
+    sample_from(
+        "main",
+        &[(10, 72), (100, 72), (180, 72), (240, 72), (150, 20), (200, 40), (12, 100), (250, 100)],
+        &mut sum,
+        &mut count,
+        &mut best_sat,
+    );
+    let panel = if count > 0 {
+        [
+            (sum[0] / count) as u8,
+            (sum[1] / count) as u8,
+            (sum[2] / count) as u8,
+        ]
+    } else {
+        [0x39, 0x39, 0x52]
+    };
+    let lum = (panel[0] as u16 * 3 + panel[1] as u16 * 6 + panel[2] as u16) / 10;
+    let head = shift_rgb(panel, if lum > 140 { -22 } else { 22 });
+    let field = [
+        (panel[0] / 7).min(24),
+        (panel[1] / 7).min(24),
+        (panel[2] / 7).min(24),
+    ];
+    let label = if lum > 165 {
+        [0x18, 0x18, 0x18]
+    } else {
+        [0xf2, 0xf2, 0xf2]
+    };
+    let selected = if best_sat.0 >= 30 {
+        shift_rgb(best_sat.1, -24)
+    } else {
+        shift_rgb(panel, 36)
+    };
+    SkinPalette {
+        panel,
+        head,
+        field,
+        label,
+        selected,
+        border_hi: shift_rgb(panel, 48),
+        border_lo: shift_rgb(panel, -48),
+    }
+}
 pub fn skin(bytes: &[u8]) -> Result<Sheets, String> {
     if bytes.len() > 20_000_000 {
         return Err("Skin exceeds 20 MB".into());
@@ -618,6 +897,19 @@ pub(super) fn glyph_width(text: &str) -> i32 {
         .max(0)
 }
 
+#[test]
+fn region_txt_parses_normal_and_equalizer_polygons() {
+    let reg = parse_region_txt(
+        "; sample\n[Normal]\nNumPoints=4\nPointList=0,0, 275,0, 275,116, 0,116\n[Equalizer]\nNumPoints=3\nPointList=0,0, 100,0, 50,50\n",
+    );
+    assert_eq!(reg.normal.len(), 1);
+    assert_eq!(reg.normal[0].len(), 4);
+    assert_eq!(reg.equalizer.len(), 1);
+    assert_eq!(reg.equalizer[0], vec![(0, 0), (100, 0), (50, 50)]);
+    let shape = build_shape_region(&reg.normal, 275, 116, 550, 232).unwrap();
+    assert!(shape.contains_point(275, 116));
+    assert!(!shape.contains_point(600, 116));
+}
 #[test]
 fn bitmap_width_uses_variable_glyphs_and_excludes_trailing_spacing() {
     assert_eq!(glyph_width(""), 0);
