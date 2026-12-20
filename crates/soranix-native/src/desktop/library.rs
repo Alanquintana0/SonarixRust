@@ -300,7 +300,7 @@ impl App {
         let rows = l.rows.borrow();
         let Some(i) = range.into_iter().find(|&i| {
             rows.get(i)
-                .is_some_and(|t| matches!(t.service, 1 | YT | SP) && !t.cover.is_empty())
+                .is_some_and(|t| t.service != 0 && !t.cover.is_empty())
                 && l.requested.borrow_mut().insert(i)
         }) else {
             return;
@@ -1647,8 +1647,8 @@ impl App {
                 self.lib.query.select_region(0, -1);
             }
             "Discover new music" if self.svc() == YT => self.yt_discover(),
-            "Discover new music" if self.svc() == 1 => self.nd_discover(),
             "Discover new music" if self.svc() == SP => self.spotify_discover(),
+            "Discover new music" if matches!(self.svc(), 1..=6) => self.svc_discover(),
             "Discover new music" => self.remote("home", vec![], name, false),
             "Discover podcasts" if self.svc() == SP => self.spotify_discover_podcasts("podcast"),
             "All songs" if self.svc() == 1 => {
@@ -1824,8 +1824,8 @@ impl App {
             self.yt_discover();
             return;
         }
-        if self.svc() == 1 {
-            self.nd_discover();
+        if matches!(self.svc(), 1..=6) {
+            self.svc_discover();
             return;
         }
         if self.svc() == SP {
@@ -1996,6 +1996,17 @@ impl App {
         }
     }
     pub fn remote(self: &Rc<Self>, op: &'static str, args: Vec<Value>, name: &str, append: bool) {
+        self.remote_with_fallback(op, args, name, append, None, None)
+    }
+    fn remote_with_fallback(
+        self: &Rc<Self>,
+        op: &'static str,
+        args: Vec<Value>,
+        name: &str,
+        append: bool,
+        fallback_cover: Option<String>,
+        fallback_album: Option<String>,
+    ) {
         let svc = self.svc();
         let s = self.services.clone();
         let a = self.clone();
@@ -2038,6 +2049,20 @@ impl App {
                             &v
                         };
                         rows.extend(services::items(svc, data));
+                        if fallback_cover.is_some() || fallback_album.is_some() {
+                            for r in &mut rows {
+                                if r.cover.is_empty() {
+                                    if let Some(c) = &fallback_cover {
+                                        r.cover = c.clone();
+                                    }
+                                }
+                                if r.album.is_empty() {
+                                    if let Some(al) = &fallback_album {
+                                        r.album = al.clone();
+                                    }
+                                }
+                            }
+                        }
 
                         if matches!(svc, 1 | 2 | 5 | 6) && op == "home" {
                             a.load_playlists();
@@ -2155,7 +2180,16 @@ impl App {
                 {
                     return;
                 }
-                self.remote(op, vec![json!(t.id)], &t.title, false)
+                let fallback_cover = (!t.cover.is_empty()).then(|| t.cover.clone());
+                let fallback_album = (t.kind == "album").then(|| t.title.clone());
+                self.remote_with_fallback(
+                    op,
+                    vec![json!(t.id)],
+                    &t.title,
+                    false,
+                    fallback_cover,
+                    fallback_album,
+                )
             }
             return;
         }
@@ -2621,29 +2655,32 @@ impl App {
             },
         );
     }
-    fn nd_discover(self: &Rc<Self>) {
+    fn svc_discover(self: &Rc<Self>) {
+        let svc = self.svc();
         let id = self.lib.request_id();
         self.lib.show(vec![], "Discover new music");
-        self.lib.count.set_text("Navidrome");
-        self.status("Loading Navidrome…");
+        self.lib.count.set_text(&format!("Picked for you by {}", NAMES[svc]));
+        self.status(&format!("Loading {}…", NAMES[svc]));
         self.lib.nd_shelves.borrow_mut().clear();
         self.load_playlists();
-        self.load_nd_account();
+        if svc == 1 {
+            self.load_nd_account();
+        }
         let services = self.services.clone();
         let a = self.clone();
         self.services.task(
-            async move { services.dispatch(1, "home", vec![]).await },
+            async move { services.dispatch(svc, "home", vec![]).await },
             move |result| {
-                if !a.lib.is_current(id) || a.svc() != 1 {
+                if !a.lib.is_current(id) || a.svc() != svc {
                     return;
                 }
                 match result {
                     Ok(Value::Array(list)) => {
-                        let parsed: Vec<(String, Vec<Track>, Option<String>)> = list
+                        let mut parsed: Vec<(String, Vec<Track>, Option<String>)> = list
                             .iter()
                             .filter_map(|s| {
                                 let title = s["title"].as_str()?.to_owned();
-                                let items = services::items(1, &s["items"]);
+                                let items = services::items(svc, &s["items"]);
                                 let more = s
                                     .pointer("/more/id")
                                     .and_then(Value::as_str)
@@ -2651,6 +2688,12 @@ impl App {
                                 (!items.is_empty()).then_some((title, items, more))
                             })
                             .collect();
+                        if parsed.is_empty() {
+                            let flat = services::items(svc, &Value::Array(list));
+                            if !flat.is_empty() {
+                                parsed.push(("Discover new music".into(), flat, None));
+                            }
+                        }
                         if parsed.is_empty() {
                             a.lib.show(vec![], "Discover new music");
                             a.status("No items available");
@@ -2660,7 +2703,7 @@ impl App {
                         a.show_nd_shelf(0);
                     }
                     Err(soranix_core::error::CoreError::Auth(_)) => {
-                        a.status("Connect to your Navidrome server first.");
+                        a.status(&format!("Connect to {} first.", NAMES[svc]));
                     }
                     Err(_) => {
                         a.status("Unable to load. Check the server, credentials and network.");
@@ -2671,21 +2714,28 @@ impl App {
         );
     }
     fn show_nd_shelf(self: &Rc<Self>, index: usize) {
+        let svc = self.svc();
         let shelves = self.lib.nd_shelves.borrow().clone();
         let Some((_, rows, more_id)) = shelves.get(index).cloned() else {
             return;
         };
         self.lib.nd_shelf_idx.set(index);
-        self.show_cards(rows, "Discover new music", "Navidrome");
+        self.show_cards(
+            rows,
+            "Discover new music",
+            &format!("Picked for you by {}", NAMES[svc]),
+        );
         if let Some(m) = more_id {
             self.lib.next.replace(Some(format!("shelf:{m}")));
         }
-        let a = self.clone();
-        self.show_tabs(
-            shelves.into_iter().map(|(t, _, _)| t).collect(),
-            index,
-            move |i| a.show_nd_shelf(i),
-        );
+        if shelves.len() > 1 {
+            let a = self.clone();
+            self.show_tabs(
+                shelves.into_iter().map(|(t, _, _)| t).collect(),
+                index,
+                move |i| a.show_nd_shelf(i),
+            );
+        }
     }
     fn nd_load_more_shelf(self: &Rc<Self>, more_id: String) {
         let idx = self.lib.nd_shelf_idx.get();
@@ -2937,6 +2987,8 @@ impl App {
     fn yt_browse(self: &Rc<Self>, track: &Track) {
         let id = self.lib.request_id();
         let title = track.title.clone();
+        let fallback_cover = track.cover.clone();
+        let is_album = track.kind == "album";
         self.lib.show(vec![], &title);
         self.status("Loading…");
         let a = self.clone();
@@ -2945,7 +2997,17 @@ impl App {
                 return;
             }
             match r {
-                Ok(rows) => a.lib.show(rows, &title),
+                Ok(mut rows) => {
+                    for row in &mut rows {
+                        if row.cover.is_empty() && !fallback_cover.is_empty() {
+                            row.cover = fallback_cover.clone();
+                        }
+                        if is_album && row.album.is_empty() {
+                            row.album = title.clone();
+                        }
+                    }
+                    a.lib.show(rows, &title)
+                }
                 Err(e) => a.status(e),
             }
         });

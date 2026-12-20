@@ -245,27 +245,7 @@ pub fn player(p: &Player, c: &Context) {
     let _ = c.stroke();
     f.fill(221, 94, 3, 1, INK);
     f.fill(221, 94, 1, 3, INK);
-    let polygon = |points: &[(f64, f64)]| {
-        for &(x, y) in points {
-            c.line_to(x, y);
-        }
-        c.close_path();
-        let _ = c.fill_preserve();
-        f.color(0x0e0e19);
-        c.set_line_width(1.);
-        let _ = c.stroke();
-    };
-    f.color(0xe6e6fa);
-    polygon(&[(249., 98.), (260., 87.), (272., 99.), (261., 110.)]);
-    f.lit();
-    polygon(&[
-        (251., 109.),
-        (258., 100.),
-        (253., 100.),
-        (269., 88.),
-        (262., 97.),
-        (267., 97.),
-    ]);
+    super::skin::draw_pixel_logo(c, p.service, None, None);
 }
 pub fn equalizer(p: &Player, c: &Context) {
     let f = Face(c, p);

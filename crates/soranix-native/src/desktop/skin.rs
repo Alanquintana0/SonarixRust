@@ -1,7 +1,7 @@
 use super::{font, services, Player};
 use gstreamer::State;
 use gtk::{cairo, gdk::prelude::GdkContextExt, gdk_pixbuf::Pixbuf};
-use std::{collections::HashMap, io::Read};
+use std::{collections::HashMap, io::Read, sync::OnceLock};
 pub const SKINS: &[(&str, &[u8])] = &[
     ("Classic", include_bytes!("../../assets/skins/Classic.wsz")),
     (
@@ -59,60 +59,179 @@ fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 
-fn luma([r, g, b]: [u8; 3]) -> i16 {
-    (r as i16 * 3 + g as i16 * 6 + b as i16) / 10
-}
-
-pub fn logo_colors(pal: SkinPalette) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    let diamond = blend_rgb(pal.border_hi, pal.label, 0.42);
-    let outline = shift_rgb(pal.border_lo, -24);
-    let mut bolt = pal.selected;
-    if luma(bolt) < 95 {
-        bolt = shift_rgb(bolt, 68);
-    }
-    let dl = luma(diamond);
-    let bl = luma(bolt);
-    if (bl - dl).abs() < 42 {
-        bolt = shift_rgb(bolt, if dl > 128 { -64 } else { 64 });
-    }
-    (diamond, bolt, outline)
-}
-
-fn set_rgb(c: &cairo::Context, [r, g, b]: [u8; 3]) {
-    c.set_source_rgb(r as f64 / 255., g as f64 / 255., b as f64 / 255.);
-}
-
-fn draw_logo(c: &cairo::Context, pal: SkinPalette) {
-    let (diamond, bolt, outline) = logo_colors(pal);
-    let polygon = |fill: [u8; 3], points: &[(f64, f64)]| {
-        if let Some(&(x0, y0)) = points.first() {
-            c.move_to(x0, y0);
-            for &(x, y) in &points[1..] {
-                c.line_to(x, y);
-            }
-            c.close_path();
-        }
-        set_rgb(c, fill);
-        let _ = c.fill_preserve();
-        set_rgb(c, outline);
-        c.set_line_width(1.);
-        let _ = c.stroke();
+fn rgb_to_hsl([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
+    let (r, g, b) = (r as f32 / 255., g as f32 / 255., b as f32 / 255.);
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    let l = (mx + mn) * 0.5;
+    let s = if d == 0. {
+        0.
+    } else {
+        d / (1. - (2. * l - 1.).abs())
     };
-    polygon(
-        diamond,
-        &[(249., 98.), (260., 87.), (272., 99.), (261., 110.)],
+    let mut h = if d == 0. {
+        0.
+    } else if (mx - r).abs() < f32::EPSILON {
+        ((g - b) / d) % 6.
+    } else if (mx - g).abs() < f32::EPSILON {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
+    h *= 60.;
+    if h < 0. {
+        h += 360.;
+    }
+    (h, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
+    let a = s * l.min(1. - l);
+    let f = |n: f32| {
+        let k = (n + h / 30.) % 12.;
+        let v = l - a * (k - 3.).min(9. - k).clamp(-1., 1.);
+        (v * 255.).round().clamp(0., 255.) as u8
+    };
+    [f(0.), f(8.), f(4.)]
+}
+
+fn service_rgb(service: usize) -> [u8; 3] {
+    let v = u32::from_str_radix(&services::COLORS[service][1..], 16).unwrap_or(0x33ff33);
+    [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8]
+}
+
+fn badge_rgba() -> Option<&'static (u32, u32, Vec<u8>)> {
+    static BADGE: OnceLock<Option<(u32, u32, Vec<u8>)>> = OnceLock::new();
+    BADGE
+        .get_or_init(|| {
+            let img = image::load_from_memory(include_bytes!("../../assets/icons/badge.png"))
+                .ok()?
+                .into_rgba8();
+            let (w, h) = img.dimensions();
+            Some((w, h, img.into_raw()))
+        })
+        .as_ref()
+}
+
+fn sample_bolt_rgb(art: Option<&Sheets>, pal: SkinPalette) -> [u8; 3] {
+    if let Some(sheets) = art {
+        let mut best = (0u16, pal.selected);
+        for y in 89..=107 {
+            for x in 249..=267 {
+                if let Some(rgb) = pixel(sheets, "main", x, y) {
+                    let maxc = rgb[0].max(rgb[1]).max(rgb[2]) as u16;
+                    let minc = rgb[0].min(rgb[1]).min(rgb[2]) as u16;
+                    let sat = maxc - minc;
+                    if sat > best.0 && maxc >= 90 {
+                        best = (sat, rgb);
+                    }
+                }
+            }
+        }
+        if best.0 >= 45 {
+            return best.1;
+        }
+    }
+    if pal.selected == [0x00, 0x00, 0xc6] {
+        return [0xf0, 0xb8, 0x20];
+    }
+    pal.selected
+}
+
+pub fn draw_pixel_logo(
+    c: &cairo::Context,
+    service: usize,
+    art: Option<&Sheets>,
+    pal: Option<SkinPalette>,
+) {
+    let Some((w, h, base)) = badge_rgba() else {
+        return;
+    };
+    let (bx, by) = if pal.is_some() { (247., 87.) } else { (248., 86.) };
+    let (one, two) = if let Some(p) = pal {
+        let bolt_rgb = sample_bolt_rgb(art, p);
+        let (h, s, mut l) = rgb_to_hsl(bolt_rgb);
+        if l < 0.42 {
+            l = 0.52;
+        } else if l > 0.78 {
+            l = 0.65;
+        }
+        let accent = (h, s.max(0.45), l);
+        (accent, accent)
+    } else {
+        let one = rgb_to_hsl(service_rgb(service));
+        let two = if service == 2 {
+            rgb_to_hsl([0x1a, 0x1a, 0x1a])
+        } else {
+            one
+        };
+        (one, two)
+    };
+    let mut pixels = base.clone();
+    let half = *w as usize / 2;
+    for (idx, px) in pixels.chunks_exact_mut(4).enumerate() {
+        if px[3] < 8 {
+            continue;
+        }
+        let (hue, sat, l) = rgb_to_hsl([px[0], px[1], px[2]]);
+        if sat > 0.08 && (70.0..=170.0).contains(&hue) {
+            let (th, ts, tl) = if idx % (*w as usize) < half { one } else { two };
+            let nl = if l < 0.38 {
+                tl * (l / 0.38) * 0.85
+            } else if l > 0.62 {
+                tl + (1. - tl) * ((l - 0.62) / 0.38) * 0.8
+            } else {
+                tl
+            }
+            .clamp(0., 1.);
+            let [r, g, b] = hsl_to_rgb(th, ts, nl);
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+        } else if let Some(p) = pal {
+            let target = if l > 0.25 {
+                blend_rgb(p.border_hi, p.label, 0.35)
+            } else {
+                p.border_lo
+            };
+            let tinted = blend_rgb([px[0], px[1], px[2]], target, 0.65);
+            px[0] = tinted[0];
+            px[1] = tinted[1];
+            px[2] = tinted[2];
+        }
+    }
+    let pix = Pixbuf::from_mut_slice(
+        pixels,
+        gtk::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        *w as i32,
+        *h as i32,
+        (*w * 4) as i32,
     );
-    polygon(
-        bolt,
-        &[
-            (251., 109.),
-            (258., 100.),
-            (253., 100.),
-            (269., 88.),
-            (262., 97.),
-            (267., 97.),
-        ],
-    );
+    let _ = c.save();
+    if let Some(p) = pal {
+        let bg = art
+            .and_then(|sheets| pixel(sheets, "main", 244, 98))
+            .unwrap_or(p.panel);
+        c.set_source_rgb(
+            bg[0] as f64 / 255.,
+            bg[1] as f64 / 255.,
+            bg[2] as f64 / 255.,
+        );
+        c.move_to(bx + 11., by + 1.);
+        c.line_to(bx + 21., by + 11.);
+        c.line_to(bx + 11., by + 21.);
+        c.line_to(bx + 1., by + 11.);
+        c.close_path();
+        let _ = c.fill();
+    }
+    c.set_source_pixbuf(&pix, bx, by);
+    c.source().set_filter(cairo::Filter::Nearest);
+    c.rectangle(bx, by, *w as f64, *h as f64);
+    let _ = c.fill();
+    let _ = c.restore();
 }
 
 pub fn hex([r, g, b]: [u8; 3]) -> String {
@@ -638,7 +757,7 @@ impl Player {
             58,
         );
         if self.logo {
-            draw_logo(c, palette(&self.art));
+            draw_pixel_logo(c, self.service, Some(&self.art), Some(palette(&self.art)));
         }
         let (pos, len) = self.time();
         let s = ((if self.remaining && len > 1 {
@@ -960,14 +1079,14 @@ fn region_txt_parses_normal_and_equalizer_polygons() {
     assert!(!shape.contains_point(600, 116));
 }
 #[test]
-fn logo_colors_adapt_and_keep_contrast() {
-    for (_, data) in SKINS {
-        let art = skin(data).unwrap();
-        let pal = palette(&art);
-        let (diamond, bolt, outline) = logo_colors(pal);
-        assert!((luma(diamond) - luma(bolt)).abs() >= 30);
-        assert!(luma(outline) < luma(diamond));
-    }
+fn pixel_badge_asset_decodes_cleanly() {
+    let (w, h, data) = badge_rgba().expect("embedded badge.png");
+    assert_eq!((*w, *h), (22, 22));
+    assert_eq!(data.len(), 22 * 22 * 4);
+    let classic = skin(SKINS[0].1).unwrap();
+    let bolt = sample_bolt_rgb(Some(&classic), palette(&classic));
+    // Classic default skin should produce a warm golden-yellow bolt (R > B, G > B).
+    assert!(bolt[0] > bolt[2] + 60 && bolt[1] > bolt[2] + 40, "got {bolt:?}");
 }
 #[test]
 fn bitmap_width_uses_variable_glyphs_and_excludes_trailing_spacing() {
