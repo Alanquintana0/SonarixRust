@@ -9,8 +9,11 @@ pub(super) struct WindowGroup {
     last_raise: Cell<Option<std::time::Instant>>,
 }
 impl App {
-    fn raise_group(&self, focused: usize) {
-        if self.group.background.get() || self.group.raising.get() {
+    fn raise_group(&self) {
+        if self.group.background.get()
+            || self.group.visible.borrow().is_some()
+            || self.group.raising.get()
+        {
             return;
         }
         if let Some(last) = self.group.last_raise.get() {
@@ -20,10 +23,8 @@ impl App {
         }
         self.group.raising.set(true);
         self.group.last_raise.set(Some(std::time::Instant::now()));
-        let ts = gtk::current_event_time();
-        for (i, w) in self.windows.iter().enumerate() {
-            if i != focused && w.is_visible() {
-                w.present_with_time(ts);
+        for w in &self.windows[1..] {
+            if w.is_visible() {
                 if let Some(gw) = w.window() {
                     gw.raise();
                 }
@@ -31,19 +32,13 @@ impl App {
         }
         if let Some(w) = self.now.comments.get() {
             if w.is_visible() {
-                w.present_with_time(ts);
                 if let Some(gw) = w.window() {
                     gw.raise();
                 }
             }
         }
-        if let Some(w) = self.windows.get(focused) {
-            if w.is_visible() {
-                w.present_with_time(ts);
-                if let Some(gw) = w.window() {
-                    gw.raise();
-                }
-            }
+        if let Some(gw) = self.windows[0].window() {
+            gw.raise();
         }
         self.group.raising.set(false);
     }
@@ -77,7 +72,7 @@ impl App {
         main.show();
         main.deiconify();
         self.restore_panels();
-        self.raise_group(0);
+        self.raise_group();
         main.present();
     }
     fn restore_panels(&self) {
@@ -89,15 +84,21 @@ impl App {
         };
         for (w, visible) in self.windows.iter().zip(snapshot).skip(1) {
             if visible {
+                w.set_skip_taskbar_hint(true);
                 w.show();
                 w.deiconify();
-                w.present()
+                if let Some(gw) = w.window() {
+                    gw.raise();
+                }
             }
         }
         if self.group.comments.replace(false) {
             if let Some(w) = self.now.comments.get() {
+                w.set_skip_taskbar_hint(true);
                 w.show();
-                w.present()
+                if let Some(gw) = w.window() {
+                    gw.raise();
+                }
             }
         }
         self.sync_now();
@@ -117,27 +118,23 @@ impl App {
                         a.park_panels()
                     } else {
                         a.restore_panels();
-                        a.raise_group(0);
+                        a.raise_group();
                     }
                 }
             }
             glib::Propagation::Proceed
         });
-        // Raising the taskbar item or any Soranix window brings all visible
-        // panels above other apps without stealing focus from the clicked window.
-        for (i, win) in self.windows.iter().enumerate() {
-            let weak = Rc::downgrade(self);
-            win.connect_is_active_notify(move |w| {
-                if w.is_active() {
-                    if let Some(a) = weak.upgrade() {
-                        if i == 0 {
-                            a.restore_panels();
-                        }
-                        a.raise_group(i);
-                    }
+        // Raising the taskbar item brings all visible panels above other apps
+        // without calling present() on skip-taskbar panels.
+        let weak = Rc::downgrade(self);
+        main.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                if let Some(a) = weak.upgrade() {
+                    a.restore_panels();
+                    a.raise_group();
                 }
-            });
-        }
+            }
+        });
     }
     pub(super) fn tray_lost(&self) {
         if self.group.background.get() {

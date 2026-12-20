@@ -124,7 +124,7 @@ impl Audio {
             && self
                 .player
                 .seek_simple(
-                    gst::SeekFlags::FLUSH,
+                    gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
                     ClockTime::from_nseconds((len as f64 * f.clamp(0., 1.)) as u64),
                 )
                 .is_ok()

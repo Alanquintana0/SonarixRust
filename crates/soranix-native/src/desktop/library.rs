@@ -1615,7 +1615,7 @@ impl App {
             self.p.borrow_mut().queue.append(rows);
             self.refresh_queue();
             self.status("Added to queue")
-        } else if rows.len() == 1 {
+        } else if rows.len() == 1 && !searched {
             let index = self.lib.table.selected().first().copied().unwrap_or(0);
             let all = self.lib.rows.borrow().clone();
             let i = all.iter().take(index).filter(|t| t.kind == "track").count();

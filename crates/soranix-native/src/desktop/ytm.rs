@@ -484,7 +484,12 @@ async fn player_direct(id: &str) -> Option<Url> {
     if formats.iter().any(|f| !is_drc(f)) {
         formats.retain(|f| !is_drc(f));
     }
-    formats.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));
+    formats.sort_by_key(|f| {
+        let is_webm = f["mimeType"]
+            .as_str()
+            .is_some_and(|m| m.to_ascii_lowercase().starts_with("audio/webm"));
+        std::cmp::Reverse((is_webm, f["bitrate"].as_u64().unwrap_or(0)))
+    });
     for f in formats.into_iter().take(2) {
         if let Some(url) = f["url"].as_str().and_then(audio_url) {
             if probe_stream(&url).await {
@@ -506,7 +511,7 @@ pub async fn stream(id: &str) -> Option<Url> {
     }
     let url = resolve_format(
         &track,
-        "bestaudio[protocol=https][acodec^=mp4a]/bestaudio[protocol=https][acodec=opus]/bestaudio[protocol=https]",
+        "bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https][acodec=opus]/bestaudio[protocol=https]",
     )
     .await?;
     cache_put(id, &url);
