@@ -1,6 +1,83 @@
 use super::*;
 use soranix_core::local_tags::{is_supported_or_known_ext, read_tags};
 use std::collections::HashSet;
+pub struct SpotifyLogin {
+    pub(super) scroll: gtk::ScrolledWindow,
+    tab_free: gtk::Button,
+    tab_prem: gtk::Button,
+    pane_free: gtk::Box,
+    pane_prem: gtk::Box,
+    free_btn: gtk::Button,
+    dc_box: gtk::Box,
+    dc_entry: gtk::Entry,
+    dc_connect: gtk::Button,
+    cid_entry: gtk::Entry,
+    prem_btn: gtk::Button,
+    err: gtk::Label,
+    pub(super) visible: Cell<bool>,
+    free_tab: Cell<bool>,
+    dc_shown: Cell<bool>,
+}
+impl SpotifyLogin {
+    fn new() -> Self {
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_widget_name("sp-login-scroll");
+        scroll.set_no_show_all(true);
+
+        let tab_free = gtk::Button::with_label("Spotify Free (no Client ID)");
+        let tab_prem = gtk::Button::with_label("Spotify Premium (Client ID)");
+        let pane_free = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let pane_prem = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let free_btn = gtk::Button::with_label("Sign in with Spotify Free");
+        free_btn.set_widget_name("sp-free-btn");
+        free_btn.set_halign(gtk::Align::Start);
+
+        let dc_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        dc_box.set_no_show_all(true);
+        let dc_entry = gtk::Entry::new();
+        dc_entry.set_widget_name("sp-dc-entry");
+        dc_entry.set_placeholder_text(Some("Paste sp_dc cookie value"));
+        dc_entry.set_visibility(false);
+        dc_entry.set_hexpand(true);
+        let dc_connect = gtk::Button::with_label("Connect");
+        dc_connect.set_widget_name("sp-dc-connect");
+
+        let cid_entry = gtk::Entry::new();
+        cid_entry.set_widget_name("sp-cid-entry");
+        cid_entry.set_placeholder_text(Some("Client ID"));
+        cid_entry.set_hexpand(true);
+        let prem_btn = gtk::Button::with_label("Connect");
+        prem_btn.set_widget_name("sp-prem-btn");
+
+        let err = gtk::Label::new(None);
+        err.set_widget_name("sp-login-err");
+        err.set_xalign(0.);
+        err.set_line_wrap(true);
+        err.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        err.set_max_width_chars(1);
+        err.set_selectable(true);
+
+        Self {
+            scroll,
+            tab_free,
+            tab_prem,
+            pane_free,
+            pane_prem,
+            free_btn,
+            dc_box,
+            dc_entry,
+            dc_connect,
+            cid_entry,
+            prem_btn,
+            err,
+            visible: Cell::new(false),
+            free_tab: Cell::new(true),
+            dc_shown: Cell::new(false),
+        }
+    }
+}
+
 pub struct Library {
     tabs: gtk::Box,
     pages: gtk::Stack,
@@ -10,6 +87,8 @@ pub struct Library {
     nd_shelf_idx: Cell<usize>,
     nd_account: RefCell<Option<String>>,
     playlist_heading: RefCell<Option<gtk::Label>>,
+    pub(super) sp_login: SpotifyLogin,
+    lib_widgets: RefCell<Vec<gtk::Widget>>,
     pub(super) sp_chips: gtk::Grid,
     pub(super) sp_filter: RefCell<Option<&'static str>>,
     pub(super) sp_account: RefCell<Option<String>>,
@@ -67,6 +146,8 @@ impl Library {
             nd_shelf_idx: Cell::new(0),
             nd_account: Default::default(),
             playlist_heading: Default::default(),
+            sp_login: SpotifyLogin::new(),
+            lib_widgets: Default::default(),
             sp_chips,
             sp_filter: Default::default(),
             sp_account: Default::default(),
@@ -500,6 +581,304 @@ impl App {
                 a.sort_rows()
             });
         }
+        l.lib_widgets.replace(
+            f.children()
+                .into_iter()
+                .filter(|w| w != &self.views[3])
+                .collect(),
+        );
+        self.build_sp_login(f, w);
+    }
+    fn build_sp_login(self: &Rc<Self>, f: &gtk::Fixed, w: i32) {
+        let sl = &self.lib.sp_login;
+        let inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        inner.set_widget_name("sp-login");
+        inner.set_margin_top(16);
+        inner.set_margin_bottom(16);
+        inner.set_margin_start(22);
+        inner.set_margin_end(22);
+
+        let title = gtk::Label::new(Some("Connect your Spotify account"));
+        title.set_widget_name("sp-login-title");
+        title.set_xalign(0.);
+        inner.pack_start(&title, false, false, 0);
+
+        let modes = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        modes.set_widget_name("sp-login-modes");
+        modes.set_homogeneous(true);
+        let a = self.clone();
+        sl.tab_free.connect_clicked(move |_| a.set_sp_login_tab(true));
+        let a = self.clone();
+        sl.tab_prem
+            .connect_clicked(move |_| a.set_sp_login_tab(false));
+        modes.pack_start(&sl.tab_free, true, true, 0);
+        modes.pack_start(&sl.tab_prem, true, true, 0);
+        inner.pack_start(&modes, false, false, 2);
+
+        let note = |markup: &str| {
+            let lb = gtk::Label::new(None);
+            lb.set_markup(markup);
+            lb.set_widget_name("sp-login-note");
+            lb.set_xalign(0.);
+            lb.set_line_wrap(true);
+            lb.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+            lb.set_max_width_chars(1);
+            lb
+        };
+
+        // Free pane (sp_dc web session + YouTube Music audio)
+        sl.pane_free.pack_start(
+            &note("Use your Spotify library, playlists, Liked Songs and search with <b>no Premium</b> and <b>no Client ID</b>. Sound plays through YouTube Music."),
+            false,
+            false,
+            0,
+        );
+        sl.pane_free.pack_start(
+            &note("Signs in on Spotify's own web page ( <span background=\"#000000\" foreground=\"#00e000\" font_family=\"monospace\"> open.spotify.com </span> ); Soranix never sees your password. Works for both free and Premium accounts."),
+            false,
+            false,
+            0,
+        );
+        let free_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let a = self.clone();
+        sl.free_btn.connect_clicked(move |_| {
+            if !catalog::open(
+                "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
+            ) {
+                a.set_sp_login_error("Could not open Spotify sign-in in your browser.");
+            } else {
+                a.set_sp_login_error("");
+            }
+            a.lib.sp_login.dc_shown.set(true);
+            a.lib.sp_login.dc_box.set_no_show_all(false);
+            a.lib.sp_login.dc_box.show_all();
+            a.lib.sp_login.dc_box.set_no_show_all(true);
+            a.lib.sp_login.dc_entry.grab_focus();
+        });
+        free_row.pack_start(&sl.free_btn, false, false, 0);
+        sl.pane_free.pack_start(&free_row, false, false, 2);
+
+        sl.dc_box.pack_start(
+            &note("Sign in on <b>open.spotify.com</b> in your browser, then copy the <b>sp_dc</b> cookie (F12 → Application / Storage → Cookies → open.spotify.com) and paste it below:"),
+            false,
+            false,
+            0,
+        );
+        let dc_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let a = self.clone();
+        sl.dc_entry.connect_activate(move |e| {
+            a.connect_spotify_free(e.text().to_string());
+        });
+        let a = self.clone();
+        sl.dc_connect.connect_clicked(move |_| {
+            let txt = a.lib.sp_login.dc_entry.text().to_string();
+            a.connect_spotify_free(txt);
+        });
+        dc_row.pack_start(&sl.dc_entry, true, true, 0);
+        dc_row.pack_start(&sl.dc_connect, false, false, 0);
+        sl.dc_box.pack_start(&dc_row, false, false, 0);
+        sl.pane_free.pack_start(&sl.dc_box, false, false, 4);
+        inner.pack_start(&sl.pane_free, false, false, 2);
+
+        // Premium pane (Client ID + PKCE OAuth)
+        let step1 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let s1a = gtk::Label::new(Some("1. Open "));
+        s1a.set_widget_name("sp-login-note");
+        let dash = gtk::Button::with_label("developer.spotify.com/dashboard");
+        dash.set_widget_name("sp-login-link");
+        dash.set_relief(gtk::ReliefStyle::None);
+        let a = self.clone();
+        dash.connect_clicked(move |_| {
+            if !catalog::open("https://developer.spotify.com/dashboard") {
+                a.status("Could not open browser");
+            }
+        });
+        let s1b = gtk::Label::new(None);
+        s1b.set_markup(" and click <b>Create app.</b>");
+        s1b.set_widget_name("sp-login-note");
+        step1.pack_start(&s1a, false, false, 0);
+        step1.pack_start(&dash, false, false, 0);
+        step1.pack_start(&s1b, false, false, 0);
+        sl.pane_prem.pack_start(&step1, false, false, 0);
+
+        sl.pane_prem.pack_start(
+            &note("2. Add this <b>Redirect URI</b> exactly:"),
+            false,
+            false,
+            0,
+        );
+        let code_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let code = gtk::Label::new(Some("http://127.0.0.1:8888/"));
+        code.set_widget_name("sp-login-code");
+        code.set_selectable(true);
+        code.set_xalign(0.);
+        let copy = gtk::Button::with_label("Copy");
+        copy.set_widget_name("sp-copy-btn");
+        copy.connect_clicked(|b| {
+            let cb = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+            cb.set_text("http://127.0.0.1:8888/");
+            b.set_label("Copied!");
+            let weak = b.downgrade();
+            glib::timeout_add_local_once(Duration::from_millis(1400), move || {
+                if let Some(btn) = weak.upgrade() {
+                    btn.set_label("Copy");
+                }
+            });
+        });
+        code_row.pack_start(&code, false, false, 0);
+        code_row.pack_start(&copy, false, false, 0);
+        sl.pane_prem.pack_start(&code_row, false, false, 0);
+
+        sl.pane_prem.pack_start(
+            &note("3. In the app, open <b>User Management</b> and add the email of each Spotify account you'll sign in with (yours too)."),
+            false,
+            false,
+            0,
+        );
+        sl.pane_prem.pack_start(
+            &note("4. Copy the app's <b>Client ID</b> and paste it here:"),
+            false,
+            false,
+            0,
+        );
+        let cid_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let saved_cid = self.cfg.borrow().spotify_client_id.clone();
+        if !saved_cid.is_empty() {
+            sl.cid_entry.set_text(&saved_cid);
+        }
+        let a = self.clone();
+        sl.cid_entry.connect_activate(move |e| {
+            a.connect_spotify_premium(e.text().to_string());
+        });
+        let a = self.clone();
+        sl.prem_btn.connect_clicked(move |_| {
+            let cid = a.lib.sp_login.cid_entry.text().to_string();
+            a.connect_spotify_premium(cid);
+        });
+        cid_row.pack_start(&sl.cid_entry, true, true, 0);
+        cid_row.pack_start(&sl.prem_btn, false, false, 0);
+        sl.pane_prem.pack_start(&cid_row, false, false, 2);
+
+        sl.pane_prem.pack_start(
+            &note("Needs Spotify Premium. Your login happens on Spotify's own page; this app never sees your password."),
+            false,
+            false,
+            0,
+        );
+        inner.pack_start(&sl.pane_prem, false, false, 2);
+
+        inner.pack_start(&sl.err, false, false, 4);
+
+        let a = self.clone();
+        sl.scroll.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+        sl.scroll.connect_button_press_event(move |_, e| {
+            if e.button() == 3 {
+                a.menu();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        sl.scroll.add(&inner);
+        put(f, &sl.scroll, 6, 26, w - 12, 430);
+        sl.pane_prem.hide();
+        sl.dc_box.hide();
+        sl.tab_free.style_context().add_class("sp-tab-on");
+    }
+    pub(super) fn set_sp_login_tab(&self, free: bool) {
+        let sl = &self.lib.sp_login;
+        sl.free_tab.set(free);
+        let ctx_f = sl.tab_free.style_context();
+        let ctx_p = sl.tab_prem.style_context();
+        if free {
+            ctx_f.add_class("sp-tab-on");
+            ctx_p.remove_class("sp-tab-on");
+            sl.pane_prem.hide();
+            sl.pane_free.show();
+            if sl.dc_shown.get() {
+                sl.dc_box.set_no_show_all(false);
+                sl.dc_box.show_all();
+                sl.dc_box.set_no_show_all(true);
+            } else {
+                sl.dc_box.hide();
+            }
+        } else {
+            ctx_p.add_class("sp-tab-on");
+            ctx_f.remove_class("sp-tab-on");
+            sl.pane_free.hide();
+            sl.pane_prem.show_all();
+        }
+        sl.err.set_text("");
+        self.cfg.borrow_mut().spotify_free = free;
+    }
+    pub(super) fn set_sp_login_visible(&self, visible: bool) {
+        let sl = &self.lib.sp_login;
+        sl.visible.set(visible);
+        let sp_svc = self.svc() == SP;
+        for w in self.lib.lib_widgets.borrow().iter() {
+            if visible {
+                w.hide();
+            } else if w == self.lib.sp_chips.upcast_ref::<gtk::Widget>() {
+                if sp_svc {
+                    w.set_no_show_all(false);
+                    w.show_all();
+                    w.set_no_show_all(true);
+                } else {
+                    w.hide();
+                }
+            } else {
+                w.show();
+            }
+        }
+        if visible {
+            sl.scroll.set_no_show_all(false);
+            sl.scroll.show_all();
+            sl.scroll.set_no_show_all(true);
+            let free = sl.free_tab.get();
+            if free {
+                sl.pane_prem.hide();
+                sl.pane_free.show();
+                if sl.dc_shown.get() {
+                    sl.dc_box.set_no_show_all(false);
+                    sl.dc_box.show_all();
+                    sl.dc_box.set_no_show_all(true);
+                } else {
+                    sl.dc_box.hide();
+                }
+            } else {
+                sl.pane_free.hide();
+                sl.pane_prem.show_all();
+            }
+        } else {
+            sl.scroll.hide();
+        }
+    }
+    pub(super) fn show_sp_login(&self, reason: Option<&str>) {
+        let (free_cfg, saved_cid) = {
+            let cfg = self.cfg.borrow();
+            (cfg.spotify_free, cfg.spotify_client_id.clone())
+        };
+        if self.lib.sp_login.cid_entry.text().is_empty() && !saved_cid.is_empty() {
+            self.lib.sp_login.cid_entry.set_text(&saved_cid);
+        }
+        let default_free = free_cfg || saved_cid.is_empty();
+        self.set_sp_login_tab(default_free);
+        self.set_sp_login_visible(true);
+        self.set_sp_login_error(reason.unwrap_or(""));
+    }
+    pub(super) fn set_sp_login_error(&self, msg: &str) {
+        self.lib.sp_login.err.set_text(msg);
+    }
+    pub(super) fn set_sp_login_busy(&self, busy: bool) {
+        let sl = &self.lib.sp_login;
+        sl.free_btn.set_sensitive(!busy);
+        sl.dc_connect.set_sensitive(!busy);
+        sl.prem_btn.set_sensitive(!busy);
+        sl.tab_free.set_sensitive(!busy);
+        sl.tab_prem.set_sensitive(!busy);
+        sl.dc_connect
+            .set_label(if busy { "Checking…" } else { "Connect" });
+        sl.prem_btn
+            .set_label(if busy { "Connecting…" } else { "Connect" });
     }
     fn sort_rows(self: &Rc<Self>) {
         let i = self.lib.sortby.get();
@@ -797,10 +1176,11 @@ impl App {
         add_header("Account");
         if let Some(name) = l.sp_account.borrow().clone() {
             let app = self.clone();
-            add_item(
+            let b = add_item(
                 format!("Log out ({name})"),
                 Box::new(move || app.browse("Disconnect")),
             );
+            b.set_tooltip_text(Some(self.spotify_auth_label()));
         } else {
             let app = self.clone();
             add_item("Connect…".into(), Box::new(move || app.browse("Connect…")));
@@ -884,6 +1264,7 @@ impl App {
             self.reload();
             return;
         } else {
+            self.set_sp_login_visible(false);
             l.sp_chips.hide();
         }
         for child in l.side.children() {
@@ -1313,7 +1694,7 @@ impl App {
             "Disconnect" => {
                 self.disconnect_catalog();
                 self.render_sp_sidebar();
-                self.reload();
+                self.show_sp_login(Some("Logged out."));
             }
             "Liked Songs" => self.spotify_liked(None),
             "Recently Played" => self.spotify_recent(),
@@ -1431,6 +1812,7 @@ impl App {
         if t.service != self.svc() {
             self.service(t.service);
         }
+        self.set_sp_login_visible(false);
         self.lib.request_id();
         self.lib.show(vec![t], "Track link");
         self.lib.table.select(0);
@@ -1448,15 +1830,12 @@ impl App {
         }
         if self.svc() == SP {
             if self.spotify_connected() {
+                self.set_sp_login_visible(false);
                 self.spotify_bootstrap();
                 self.spotify_liked(None);
             } else {
                 self.lib.request_id();
-                self.lib.show(vec![], NAMES[self.svc()]);
-                self.lib
-                    .count
-                    .set_text("Connect to browse your Spotify library");
-                self.status("Paste a track link or click Connect… to sign in");
+                self.show_sp_login(None);
             }
             return;
         }

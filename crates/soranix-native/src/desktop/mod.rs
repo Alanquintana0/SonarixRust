@@ -130,6 +130,8 @@ struct Settings {
     shuffle: bool,
     repeat: bool,
     service: usize,
+    spotify_client_id: String,
+    spotify_free: bool,
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
     favorites: Vec<PathBuf>,
@@ -184,6 +186,8 @@ impl Default for Settings {
             shuffle: false,
             repeat: false,
             service: 0,
+            spotify_client_id: String::new(),
+            spotify_free: true,
             folders: vec![],
             files: vec![],
             favorites: vec![],
@@ -406,6 +410,7 @@ impl App {
         self.fm_now.set(false);
         self.fm_sent.set(false);
         self.play_id.set(self.play_id.get() + 1);
+        self.catalog.clear_connect_device();
         let mut p = self.p.borrow_mut();
         p.external = None;
         let _ = p.a.set(State::Null);
@@ -457,6 +462,9 @@ impl App {
         if self.external_command("PlayPause", None) {
             return;
         }
+        if self.spotify_web_command("PlayPause", None) {
+            return;
+        }
         let mut p = self.p.borrow_mut();
         let next = match p.a.state {
             State::Playing => State::Paused,
@@ -497,7 +505,7 @@ impl App {
             self.update_song(&t);
         }
         if t.service == SP {
-            self.open_external(t);
+            self.play_spotify(t);
             return;
         }
         if t.service == 0 {
@@ -881,19 +889,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let p = a.p.borrow();
                     p.queue
                         .current()
-                        .filter(|t| t.service == YT && a.play_retry.get() < 2)
-                        .cloned()
+                        .filter(|_| a.play_retry.get() < 2)
+                        .and_then(|t| {
+                            if t.service == YT {
+                                Some((t.clone(), t.id.clone()))
+                            } else if t.service == SP {
+                                a.catalog.ytm_id(&t.id).map(|vid| (t.clone(), vid))
+                            } else {
+                                None
+                            }
+                        })
                 };
-                if let Some(mut track) = retry_track {
+                if let Some((mut track, vid)) = retry_track {
                     let attempt = a.play_retry.get() + 1;
                     a.play_retry.set(attempt);
                     let _ = a.p.borrow_mut().a.set(State::Null);
                     a.status("Retrying stream…");
                     let id = a.play_id.get();
-                    let track_id = track.id.clone();
                     let app = a.clone();
                     a.services.task(
-                        async move { ytm::stream_fallback(&track_id, attempt).await },
+                        async move { ytm::stream_fallback(&vid, attempt).await },
                         move |uri| {
                             if app.play_id.get() != id {
                                 return;
@@ -968,6 +983,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     if !links.is_empty() {
         app.service(links[0].service);
+        app.set_sp_login_visible(false);
         app.lib.request_id();
         app.lib.show(links, "Track links");
     } else if files.is_empty() {

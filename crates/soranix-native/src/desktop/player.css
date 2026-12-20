@@ -125,3 +125,105 @@ window#native.csd decoration,
 #native #Clean {background:#121212;color:white;font:600 16px sans-serif;}
 #native #Fire {background:linear-gradient(#080200,#1a0500 55%,#3a0a00);color:#ffcf65;font:bold 15px sans-serif;text-shadow:0 0 5px #ff4300;}
 #native #Skin {background:FIELD;color:LABEL;font:bold 14px sans-serif;}
+#native #sp-login-scroll {
+    background:#0b0c14;
+    border:1px solid #000000;
+}
+#native #sp-login-scroll viewport,
+#native #sp-login {
+    background:#0b0c14;
+    color:#cfd3ea;
+}
+#native #sp-login-title {
+    color:ACCENT;
+    font:bold 16px monospace;
+}
+#native #sp-login-modes button {
+    background:linear-gradient(#565878,#393b56);
+    color:#cfd3ea;
+    border:1px solid #757799;
+    padding:6px 10px;
+    font:bold 11px Arial,sans-serif;
+    border-radius:0;
+    box-shadow:inset 1px 1px 0 #7f82a4, inset -1px -1px 0 #26273a;
+    opacity:0.78;
+}
+#native #sp-login-modes button:hover {
+    background:linear-gradient(#64678c,#444666);
+    opacity:0.95;
+}
+#native #sp-login-modes button.sp-tab-on {
+    background:linear-gradient(#4c4f73,#363854);
+    color:#ffffff;
+    border:1px solid #9699bf;
+    box-shadow:inset 0 0 0 1px #6a6d92;
+    opacity:1;
+}
+#native #sp-free-btn,
+#native #sp-prem-btn,
+#native #sp-dc-connect {
+    background:linear-gradient(#565878,#393b56);
+    color:ACCENT;
+    border:1px solid #7a7da0;
+    padding:7px 16px;
+    font:bold 11px Arial,sans-serif;
+    border-radius:0;
+    box-shadow:inset 1px 1px 0 #8a8db2, inset -1px -1px 0 #242638;
+}
+#native #sp-free-btn:hover,
+#native #sp-prem-btn:hover,
+#native #sp-dc-connect:hover {
+    background:linear-gradient(#66688c,#46486a);
+}
+#native #sp-free-btn:disabled,
+#native #sp-prem-btn:disabled,
+#native #sp-dc-connect:disabled {
+    opacity:0.55;
+}
+#native #sp-copy-btn {
+    background:linear-gradient(#565878,#393b56);
+    color:#cfd3ea;
+    border:1px solid #757799;
+    padding:2px 8px;
+    font:bold 10px Arial,sans-serif;
+    border-radius:0;
+}
+#native #sp-login-note {
+    color:#a8add0;
+    font:11.5px Arial,sans-serif;
+}
+#native #sp-login-code {
+    background:#000000;
+    color:ACCENT;
+    padding:3px 6px;
+    font:12px monospace;
+}
+#native #sp-login-link {
+    background:transparent;
+    border:0;
+    box-shadow:none;
+    padding:0;
+    min-width:0;
+    min-height:0;
+    color:#7fb2ff;
+    font:11.5px Arial,sans-serif;
+}
+#native #sp-login-link:hover {
+    color:#a8cbff;
+}
+#native #sp-cid-entry,
+#native #sp-dc-entry {
+    background:#000000;
+    color:ACCENT;
+    border:1px solid #3c3e5a;
+    font:12px monospace;
+    padding:5px 7px;
+}
+#native #sp-cid-entry:focus,
+#native #sp-dc-entry:focus {
+    border-color:ACCENT;
+}
+#native #sp-login-err {
+    color:#ff7070;
+    font:12px Arial,sans-serif;
+}

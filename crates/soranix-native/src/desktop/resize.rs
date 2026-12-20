@@ -151,15 +151,20 @@ impl App {
                     ch += dy;
                 }
                 3 => {
-                    if x > bw - 115 || (y == 66 && x >= bw - 220) {
-                        x += dx;
-                    } else if x + cw >= bw - 230 && x > 190 {
+                    if child.widget_name() == "sp-login-scroll" {
                         cw += dx;
-                    }
-                    if y >= 435 {
-                        y += dy;
-                    } else if ch > 300 {
                         ch += dy;
+                    } else {
+                        if x > bw - 115 || (y == 66 && x >= bw - 220) {
+                            x += dx;
+                        } else if x + cw >= bw - 230 && x > 190 {
+                            cw += dx;
+                        }
+                        if y >= 435 {
+                            y += dy;
+                        } else if ch > 300 {
+                            ch += dy;
+                        }
                     }
                 }
                 5 => y += dy,

@@ -388,6 +388,9 @@ impl App {
             self.hidden_pos.borrow_mut().insert(i, (l, t));
             w.move_(l, t);
             w.child().unwrap().show_all();
+            if i == 3 && self.lib.sp_login.visible.get() {
+                self.set_sp_login_visible(true);
+            }
             if i == 6 {
                 self.reflow_now();
             }
@@ -861,34 +864,42 @@ impl App {
         p.vol = v;
         p.apply();
         drop(p);
-        self.external_command("Volume", Some(v));
+        if !self.external_command("Volume", Some(v)) {
+            self.spotify_web_command("Volume", Some(v));
+        }
         self.redraw();
     }
     fn seek_to(self: &Rc<Self>, f: f64) {
         let f = f.clamp(0., 1.);
-        if !self.external_command("Seek", Some(f)) {
+        if !self.external_command("Seek", Some(f)) && !self.spotify_web_command("Seek", Some(f)) {
             self.p.borrow().a.seek(f);
         }
     }
     pub(super) fn transport(self: &Rc<Self>, n: i32) {
-        let (state, external, solo, pos) = {
+        let (state, external, sp_connect, solo, pos) = {
             let p = self.p.borrow();
             (
                 p.state(),
                 p.external.is_some(),
+                self.catalog.has_connect_device(),
                 p.queue.tracks.len() == 1,
                 p.time().0,
             )
         };
         match n {
             0 if pos > 3_000_000_000 => self.seek_to(0.),
-            0 | 4 if external && solo => {
-                self.external_command(if n == 0 { "Previous" } else { "Next" }, None);
+            0 | 4 if (external || sp_connect) && solo => {
+                let act = if n == 0 { "Previous" } else { "Next" };
+                if !self.external_command(act, None) {
+                    self.spotify_web_command(act, None);
+                }
             }
             0 | 4 => self.advance(n == 0, false),
             1 if state == State::Playing => self.seek_to(0.),
-            1 if external => {
-                self.external_command("Play", None);
+            1 if external || sp_connect => {
+                if !self.external_command("Play", None) {
+                    self.spotify_web_command("Play", None);
+                }
             }
             1 if state == State::Paused => self.pause(),
             1 => {
@@ -932,7 +943,9 @@ impl App {
             }
             2 => self.pause(),
             3 => {
-                self.external_command("Stop", None);
+                if !self.external_command("Stop", None) {
+                    self.spotify_web_command("Stop", None);
+                }
                 self.stop();
             }
             _ => self.toggle(3),

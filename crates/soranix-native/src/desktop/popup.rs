@@ -276,9 +276,57 @@ impl App {
         self.item(&m, "Discord activity...", |a| a.discord_settings());
         sub(&m, "Last.fm", self.lastfm_menu());
         if self.svc() == SP {
-            self.item(&m, "Spotify mode: Premium (Client ID)", |a| {
-                a.connect_catalog()
+            let is_free = self.spotify_is_free_mode();
+            let sp_mode = popup();
+            self.tick(
+                &sp_mode,
+                "Spotify Free (no Premium, no Client ID — sound from YouTube Music)",
+                is_free,
+                |a| {
+                    a.cfg.borrow_mut().spotify_free = true;
+                    if a.spotify_connected() && !a.spotify_is_free_mode() {
+                        a.disconnect_catalog();
+                    }
+                    if !a.spotify_connected() {
+                        a.show_sp_login(None);
+                        a.set_sp_login_tab(true);
+                    }
+                    a.windows[3].present();
+                },
+            );
+            self.tick(
+                &sp_mode,
+                "Spotify Premium (your Client ID)",
+                !is_free,
+                |a| {
+                    a.cfg.borrow_mut().spotify_free = false;
+                    if a.spotify_connected() && a.spotify_is_free_mode() {
+                        a.disconnect_catalog();
+                    }
+                    if !a.spotify_connected() {
+                        a.show_sp_login(None);
+                        a.set_sp_login_tab(false);
+                    }
+                    a.windows[3].present();
+                },
+            );
+            sep(&sp_mode);
+            self.item(&sp_mode, "Connect / switch Spotify account…", |a| {
+                a.show_sp_login(None);
+                a.windows[3].present();
             });
+            sub(
+                &m,
+                &format!(
+                    "Spotify mode: {}",
+                    if is_free {
+                        "Free (YouTube Music audio)"
+                    } else {
+                        "Premium (Client ID)"
+                    }
+                ),
+                sp_mode,
+            );
         } else {
             unavailable(&m, "Spotify mode: Premium (Client ID)");
         }
