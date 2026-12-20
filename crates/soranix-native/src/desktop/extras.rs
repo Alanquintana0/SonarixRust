@@ -165,17 +165,43 @@ impl App {
             }
         }
     }
-    pub fn save_list(&self) {
+    pub fn save_list(self: &Rc<Self>) {
+        let tracks = self.p.borrow().queue.tracks.clone();
+        if tracks.is_empty() {
+            self.status("Queue is empty");
+            return;
+        }
+        if tracks.iter().any(|t| t.uri.scheme() != "file") {
+            if let Some(input) = self.prompt("Save mixed playlist", &["Playlist name"], false) {
+                let name = input[0].as_str().unwrap_or("").trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let saved: Vec<SavedTrack> = tracks.iter().map(SavedTrack::from_track).collect();
+                {
+                    let mut cfg = self.cfg.borrow_mut();
+                    cfg.mixed_playlists.retain(|m| m.name != name);
+                    cfg.mixed_playlists.push(MixedPlaylist {
+                        name: name.clone(),
+                        tracks: saved,
+                    });
+                }
+                self.save();
+                self.status(&format!("Saved mixed playlist: {name}"));
+                let svc = self.svc();
+                if svc == SP {
+                    self.render_sp_sidebar();
+                } else {
+                    self.service(svc);
+                }
+            }
+            return;
+        }
         let Some(path) = pick(&self.windows[2], "Save local playlist (.m3u8)", true) else {
             return;
         };
         let mut lines = String::from("#EXTM3U\n");
-        let p = self.p.borrow();
-        for t in &p.queue.tracks {
-            if t.uri.scheme() != "file" {
-                self.status("Only local playlists can be exported");
-                return;
-            }
+        for t in &tracks {
             lines.push_str(t.uri.as_str());
             lines.push('\n')
         }

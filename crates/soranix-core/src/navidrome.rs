@@ -318,6 +318,58 @@ impl NavidromeClient {
         }
     }
 
+    pub async fn fetch_cover(&self, url: &str) -> Option<Vec<u8>> {
+        let l = self.load()?;
+        let upstream = if let Ok(parsed) = Url::parse(url) {
+            if parsed.host_str() == Some("127.0.0.1")
+                && parsed.path().starts_with("/proxy/stream/")
+            {
+                let token = parsed.path().strip_prefix("/proxy/stream/")?;
+                self.proxy.lookup(token)?
+            } else {
+                url.to_string()
+            }
+        } else {
+            return None;
+        };
+        let http = l.trusted_client.as_deref().unwrap_or(&self.client);
+        let fetch_bytes = |target: String| async move {
+            let mut resp = http
+                .get(&target)
+                .header(reqwest::header::ACCEPT, "image/jpeg, image/png, image/*;q=0.5")
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = resp.chunk().await.ok()? {
+                if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                    return None;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            (!bytes.is_empty()).then_some(bytes)
+        };
+        let bytes = fetch_bytes(upstream.clone()).await?;
+        let is_webp = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
+        if is_webp {
+            if let Ok(mut parsed) = Url::parse(&upstream) {
+                let pairs: Vec<(String, String)> = parsed
+                    .query_pairs()
+                    .filter(|(k, _)| k != "size")
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                parsed.query_pairs_mut().clear().extend_pairs(pairs);
+                if let Some(orig) = fetch_bytes(parsed.to_string()).await {
+                    return Some(orig);
+                }
+            }
+        }
+        Some(bytes)
+    }
+
     fn map_song(&self, l: &NavidromeLogin, s: &Value) -> Option<Track> {
         if s.get("isDir").and_then(Value::as_bool).unwrap_or(false)
             || s.get("isVideo").and_then(Value::as_bool).unwrap_or(false)
@@ -723,7 +775,13 @@ impl NavidromeClient {
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
         let r = self.call_with(&l, "getStarred2", &[]).await?;
-        Ok(self.map_songs(&l, r.get("starred2").and_then(|x| x.get("song"))))
+        let mut songs = self.map_songs(&l, r.get("starred2").and_then(|x| x.get("song")));
+        if songs.is_empty() {
+            if let Ok(r1) = self.call_with(&l, "getStarred", &[]).await {
+                songs = self.map_songs(&l, r1.get("starred").and_then(|x| x.get("song")));
+            }
+        }
+        Ok(songs)
     }
 
     pub async fn playlists(&self) -> CoreResult<Vec<Playlist>> {
@@ -750,14 +808,38 @@ impl NavidromeClient {
             .and_then(Value::as_array)
             .map(|a| a.iter().collect())
             .unwrap_or_default();
-        albums_raw.sort_by_key(|a| std::cmp::Reverse(val_str(a.get("starred"))));
-        let albums: Vec<Album> = albums_raw.into_iter().map(|a| self.map_album(&l, a)).collect();
-
         let mut artists_raw: Vec<&Value> = st
             .get("artist")
             .and_then(Value::as_array)
             .map(|a| a.iter().collect())
             .unwrap_or_default();
+
+        let fallback = if albums_raw.is_empty() || artists_raw.is_empty() {
+            self.call_with(&l, "getStarred", &[]).await.ok()
+        } else {
+            None
+        };
+        if let Some(ref r1) = fallback {
+            let st1 = r1.get("starred").unwrap_or(&Value::Null);
+            if albums_raw.is_empty() {
+                albums_raw = st1
+                    .get("album")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().collect())
+                    .unwrap_or_default();
+            }
+            if artists_raw.is_empty() {
+                artists_raw = st1
+                    .get("artist")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().collect())
+                    .unwrap_or_default();
+            }
+        }
+
+        albums_raw.sort_by_key(|a| std::cmp::Reverse(val_str(a.get("starred"))));
+        let albums: Vec<Album> = albums_raw.into_iter().map(|a| self.map_album(&l, a)).collect();
+
         artists_raw.sort_by_key(|a| std::cmp::Reverse(val_str(a.get("starred"))));
         let artists: Vec<Artist> = artists_raw
             .into_iter()

@@ -348,6 +348,42 @@ fn audio_url(s: &str) -> Option<Url> {
     .then_some(url)
 }
 const STREAM_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const CACHE_TTL: Duration = Duration::from_secs(900);
+
+fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, (Url, std::time::Instant)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (Url, std::time::Instant)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cache_get(id: &str) -> Option<Url> {
+    let mut map = stream_cache().lock().ok()?;
+    let now = std::time::Instant::now();
+    if let Some((url, at)) = map.get(id) {
+        if now.duration_since(*at) < CACHE_TTL {
+            return Some(url.clone());
+        }
+        map.remove(id);
+    }
+    None
+}
+
+fn cache_put(id: &str, url: &Url) {
+    if let Ok(mut map) = stream_cache().lock() {
+        if map.len() > 256 {
+            let now = std::time::Instant::now();
+            map.retain(|_, (_, at)| now.duration_since(*at) < CACHE_TTL);
+        }
+        map.insert(id.to_owned(), (url.clone(), std::time::Instant::now()));
+    }
+}
+
+pub fn invalidate_cache(id: &str) {
+    if let Ok(mut map) = stream_cache().lock() {
+        map.remove(id);
+    }
+}
 
 fn compatible_audio_mime(mime: &str) -> bool {
     let m = mime.to_ascii_lowercase();
@@ -372,7 +408,7 @@ fn compatible_audio_mime(mime: &str) -> bool {
 async fn probe_stream(url: &Url) -> bool {
     let Ok(client) = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(4))
+        .timeout(Duration::from_millis(1500))
         .build()
     else {
         return false;
@@ -398,48 +434,119 @@ fn is_drc(format: &Value) -> bool {
     mime.to_ascii_lowercase().contains("drc") || track_id.to_ascii_lowercase().contains("drc")
 }
 
-pub async fn stream(id: &str) -> Option<Url> {
-    let track = catalog::track(YT, id)?;
-    if let Ok(v) = api("player", json!({"videoId":id})).await {
-        let mut formats: Vec<&Value> = v
-            .pointer("/streamingData/adaptiveFormats")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|f| {
-                f["mimeType"]
-                    .as_str()
-                    .is_some_and(compatible_audio_mime)
-                    && f["url"].as_str().and_then(audio_url).is_some()
-            })
-            .collect();
-        if formats.iter().any(|f| !is_drc(f)) {
-            formats.retain(|f| !is_drc(f));
-        }
-        formats.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));
-        for f in formats.into_iter().take(2) {
-            if let Some(url) = f["url"].as_str().and_then(audio_url) {
-                if probe_stream(&url).await {
-                    return Some(url);
-                }
+async fn player_direct(
+    id: &str,
+    client_ctx: Value,
+    user_agent: &str,
+) -> Option<Url> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let body = json!({
+        "videoId": id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": { "client": client_ctx }
+    });
+    let v = catalog::request(
+        client
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header(reqwest::header::USER_AGENT, user_agent)
+            .json(&body),
+    )
+    .await
+    .ok()?;
+    let mut formats: Vec<&Value> = v
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            f["mimeType"]
+                .as_str()
+                .is_some_and(compatible_audio_mime)
+                && f["url"].as_str().and_then(audio_url).is_some()
+        })
+        .collect();
+    if formats.iter().any(|f| !is_drc(f)) {
+        formats.retain(|f| !is_drc(f));
+    }
+    formats.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));
+    for f in formats.into_iter().take(2) {
+        if let Some(url) = f["url"].as_str().and_then(audio_url) {
+            if probe_stream(&url).await {
+                return Some(url);
             }
         }
     }
-    resolve_format(
+    None
+}
+
+pub async fn stream(id: &str) -> Option<Url> {
+    let track = catalog::track(YT, id)?;
+    if let Some(cached) = cache_get(id) {
+        return Some(cached);
+    }
+    let vr = player_direct(
+        id,
+        json!({
+            "clientName": "ANDROID_VR",
+            "clientVersion": "1.60.19",
+            "deviceMake": "Oculus",
+            "deviceModel": "Quest 3",
+            "osName": "Android",
+            "osVersion": "12L",
+            "androidSdkVersion": 32,
+            "hl": "en"
+        }),
+        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    );
+    let ios = player_direct(
+        id,
+        json!({
+            "clientName": "IOS",
+            "clientVersion": "20.10.4",
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+            "hl": "en"
+        }),
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+    );
+    let (r_vr, r_ios) = tokio::join!(vr, ios);
+    if let Some(url) = r_vr.or(r_ios) {
+        cache_put(id, &url);
+        return Some(url);
+    }
+    let url = resolve_format(
         &track,
         "bestaudio[protocol=https][acodec^=mp4a]/bestaudio[protocol=https][acodec=opus]/bestaudio[protocol=https]",
     )
-    .await
+    .await?;
+    cache_put(id, &url);
+    Some(url)
+}
+
+pub async fn prefetch(id: String) {
+    if cache_get(&id).is_none() {
+        let _ = stream(&id).await;
+    }
 }
 
 pub async fn stream_fallback(id: &str, attempt: u8) -> Option<Url> {
+    invalidate_cache(id);
     let track = catalog::track(YT, id)?;
     let format = if attempt <= 1 {
         "bestaudio[protocol=https][ext=m4a]/bestaudio[protocol=https][acodec^=mp4a]/bestaudio[protocol=https]"
     } else {
         "bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https]"
     };
-    resolve_format(&track, format).await
+    let url = resolve_format(&track, format).await?;
+    cache_put(id, &url);
+    Some(url)
 }
 pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
     let track = catalog::track(YT, &track.id)?;
@@ -479,6 +586,10 @@ pub(super) async fn resolve_format(track: &Track, format: &str) -> Option<Url> {
         "--no-cache-dir",
         "--no-playlist",
         "--no-warnings",
+        "--socket-timeout",
+        "8",
+        "--extractor-args",
+        "youtube:player_client=android_vr,ios,tv,web",
         "-f",
         format,
         "--get-url",
@@ -511,6 +622,14 @@ mod tests {
         );
         assert_eq!(song.artist, "Korn");
         assert!(!is_stat("21 Savage"));
+    }
+    #[test]
+    fn stream_url_cache_roundtrip() {
+        let u = Url::parse("https://rr1---sn.googlevideo.com/videoplayback").unwrap();
+        cache_put("cachetest01", &u);
+        assert_eq!(cache_get("cachetest01"), Some(u));
+        invalidate_cache("cachetest01");
+        assert!(cache_get("cachetest01").is_none());
     }
     #[test]
     fn compatible_audio_codecs() {

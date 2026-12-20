@@ -232,7 +232,8 @@ impl App {
         self.services.task(
             async move {
                 let bytes = service.cover(&track).await?;
-                tokio::task::spawn_blocking(move || {
+                let raw_copy = bytes.clone();
+                let rgb = tokio::task::spawn_blocking(move || {
                     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
                         .with_guessed_format()
                         .ok()?;
@@ -251,25 +252,33 @@ impl App {
                     )
                 })
                 .await
-                .ok()?
+                .ok()
+                .flatten();
+                Some((rgb, raw_copy))
             },
-            move |pixels| {
+            move |decoded| {
                 let l = &app.lib;
                 l.pending_cover.set(false);
                 if generation == l.generation.get() {
-                    if let (Some(data), Some(iter)) =
-                        (pixels, l.table.model.iter_nth_child(None, i as i32))
+                    if let (Some((rgb, raw)), Some(iter)) =
+                        (decoded, l.table.model.iter_nth_child(None, i as i32))
                     {
-                        let pic = gtk::gdk_pixbuf::Pixbuf::from_mut_slice(
-                            data,
-                            gtk::gdk_pixbuf::Colorspace::Rgb,
-                            false,
-                            8,
-                            22,
-                            22,
-                            66,
-                        );
-                        l.table.model.set(&iter, &[(5, &pic)]);
+                        let pic = if let Some(data) = rgb {
+                            Some(gtk::gdk_pixbuf::Pixbuf::from_mut_slice(
+                                data,
+                                gtk::gdk_pixbuf::Colorspace::Rgb,
+                                false,
+                                8,
+                                22,
+                                22,
+                                66,
+                            ))
+                        } else {
+                            skin::decode_square_fallback(&raw, 22)
+                        };
+                        if let Some(pic) = pic {
+                            l.table.model.set(&iter, &[(5, &pic)]);
+                        }
                     }
                 }
                 app.next_thumbnail();
@@ -789,6 +798,7 @@ impl App {
             let app = self.clone();
             add_item(entry.into(), Box::new(move || app.browse(entry)));
         }
+        self.pack_mixed_playlists();
         l.side.show_all();
     }
     fn toggle_sp_chip(self: &Rc<Self>, chip: &'static str) {
@@ -992,9 +1002,126 @@ impl App {
         if svc == 0 && l.all.borrow().is_empty() {
             self.lib.show(vec![], "All songs");
         }
+        self.pack_mixed_playlists();
         l.side.show_all();
         self.theme();
         self.reload()
+    }
+    fn pack_mixed_playlists(self: &Rc<Self>) {
+        let l = &self.lib;
+        let mixes = self.cfg.borrow().mixed_playlists.clone();
+        let h = gtk::Label::new(Some(&if mixes.is_empty() {
+            "Mixed playlists".into()
+        } else {
+            format!("Mixed playlists ({})", mixes.len())
+        }));
+        h.set_xalign(0.);
+        h.set_margin_start(6);
+        h.set_margin_top(6);
+        h.set_widget_name("status");
+        l.side.pack_start(&h, false, false, 0);
+        for mix in mixes {
+            let name = mix.name.clone();
+            let app = self.clone();
+            let b = plain_button(&mix.name, move || app.open_mixed_playlist(&name));
+            b.set_margin_start(10);
+            b.set_halign(gtk::Align::Fill);
+            if let Some(lb) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                lb.set_xalign(0.);
+                lb.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                lb.set_max_width_chars(1);
+            }
+            let app = self.clone();
+            b.connect_clicked(move |btn| app.mark_active(btn));
+            l.side.pack_start(&b, false, false, 0);
+        }
+        let app = self.clone();
+        let save_btn = plain_button("+ Save queue as mix", move || app.save_list());
+        save_btn.set_halign(gtk::Align::Fill);
+        if let Some(lb) = save_btn.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+            lb.set_xalign(0.);
+        }
+        l.side.pack_start(&save_btn, false, false, 0);
+    }
+    fn open_mixed_playlist(self: &Rc<Self>, name: &str) {
+        let rows: Vec<Track> = self
+            .cfg
+            .borrow()
+            .mixed_playlists
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| m.tracks.iter().filter_map(SavedTrack::to_track).collect())
+            .unwrap_or_default();
+        self.lib.request_id();
+        let count = rows.len();
+        self.lib.show(rows, name);
+        self.lib.count.set_text("Mixed playlist");
+        self.status(&format!(
+            "{count} {}",
+            if count == 1 { "item" } else { "items" }
+        ));
+    }
+    fn new_mixed_playlist(self: &Rc<Self>, tracks: Vec<Track>) {
+        let Some(input) = self.prompt("New mixed playlist", &["Playlist name"], false) else {
+            return;
+        };
+        let name = input[0].as_str().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let saved: Vec<SavedTrack> = tracks.iter().map(SavedTrack::from_track).collect();
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.mixed_playlists.retain(|m| m.name != name);
+            cfg.mixed_playlists.push(MixedPlaylist {
+                name: name.clone(),
+                tracks: saved,
+            });
+        }
+        self.save();
+        self.status(&format!("Created mixed playlist: {name}"));
+        let svc = self.svc();
+        if svc == SP {
+            self.render_sp_sidebar();
+        } else {
+            self.service(svc);
+        }
+    }
+    fn add_to_mixed_playlist(self: &Rc<Self>, tracks: Vec<Track>) {
+        let names: Vec<String> = self
+            .cfg
+            .borrow()
+            .mixed_playlists
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let mut items: Actions = vec![];
+        for name in names {
+            let a = self.clone();
+            let tr = tracks.clone();
+            let n = name.clone();
+            items.push((
+                name,
+                Box::new(move || {
+                    {
+                        let mut cfg = a.cfg.borrow_mut();
+                        if let Some(m) = cfg.mixed_playlists.iter_mut().find(|m| m.name == n) {
+                            for t in &tr {
+                                m.tracks.push(SavedTrack::from_track(t));
+                            }
+                        }
+                    }
+                    a.save();
+                    a.status(&format!("Added {} track(s) to {n}", tr.len()));
+                }),
+            ));
+        }
+        let a = self.clone();
+        items.push((
+            "+ New mixed playlist…".into(),
+            Box::new(move || a.new_mixed_playlist(tracks.clone())),
+        ));
+        menu(items);
     }
     pub(super) fn browse(self: &Rc<Self>, name: &'static str) {
         match name {
@@ -1383,7 +1510,14 @@ impl App {
                         }
                         if svc == 1 && op != "logout" {
                             a.lib.count.set_text("Navidrome");
-                            a.status(&format!("{count} items"));
+                            if count == 0 && name.starts_with("Starred ") {
+                                a.status(&format!(
+                                    "No {} yet. Right-click an item → Star on Navidrome.",
+                                    name.to_lowercase()
+                                ));
+                            } else {
+                                a.status(&format!("{count} items"));
+                            }
                         }
                         if op == "logout" {
                             a.lib.nd_account.take();
@@ -1496,53 +1630,116 @@ impl App {
         items.push(("Play".into(), Box::new(move || a.use_rows(false))));
         let a = self.clone();
         items.push(("Add to queue".into(), Box::new(move || a.use_rows(true))));
+        {
+            let sel_tracks: Vec<Track> = self
+                .lib
+                .selected()
+                .into_iter()
+                .filter(|t| t.kind == "track")
+                .collect();
+            if !sel_tracks.is_empty() {
+                let a = self.clone();
+                let tr = sel_tracks.clone();
+                items.push((
+                    "Add to mixed playlist…".into(),
+                    Box::new(move || a.add_to_mixed_playlist(tr.clone())),
+                ));
+                let a = self.clone();
+                items.push((
+                    "New mixed playlist from selection…".into(),
+                    Box::new(move || a.new_mixed_playlist(sel_tracks.clone())),
+                ));
+            }
+        }
         if self.svc() == SP {
             menu(items);
             return;
         }
-        for on in [true, false] {
-            let a = self.clone();
-            items.push((
-                (if on {
+        let nd_item_non_track = self.svc() == 1
+            && self
+                .lib
+                .selected()
+                .first()
+                .is_some_and(|t| matches!(t.kind.as_str(), "album" | "artist"));
+        if !nd_item_non_track {
+            for on in [true, false] {
+                let a = self.clone();
+                let label = if self.svc() == 1 {
+                    if on {
+                        "Star on Navidrome"
+                    } else {
+                        "Unstar on Navidrome"
+                    }
+                } else if on {
                     "Add to favorites"
                 } else {
                     "Remove from favorites"
-                })
-                .into(),
-                Box::new(move || {
-                    let tracks = a.lib.selected();
-                    if tracks.is_empty() {
-                        return;
-                    }
-                    if a.svc() == YT {
-                        let mut cfg = a.cfg.borrow_mut();
-                        for t in &tracks {
-                            ytm::Bookmark::update(&mut cfg.yt_favorites, t, on)
+                };
+                items.push((
+                    label.into(),
+                    Box::new(move || {
+                        let tracks = a.lib.selected();
+                        if tracks.is_empty() {
+                            return;
                         }
-                        drop(cfg);
-                        if a.lib.heading.text() == "Favorites" {
-                            a.browse("Favorites")
-                        }
-                        a.status("Local favorites updated");
-                    } else if a.svc() == 0 {
-                        let mut cfg = a.cfg.borrow_mut();
-                        for path in tracks.iter().filter_map(|t| t.uri.to_file_path().ok()) {
-                            cfg.favorites.retain(|p| p != &path);
-                            if on {
-                                cfg.favorites.push(path)
+                        if a.svc() == YT {
+                            let mut cfg = a.cfg.borrow_mut();
+                            for t in &tracks {
+                                ytm::Bookmark::update(&mut cfg.yt_favorites, t, on)
                             }
+                            drop(cfg);
+                            if a.lib.heading.text() == "Favorites" {
+                                a.browse("Favorites")
+                            }
+                            a.status("Local favorites updated");
+                        } else if a.svc() == 0 {
+                            let mut cfg = a.cfg.borrow_mut();
+                            for path in tracks.iter().filter_map(|t| t.uri.to_file_path().ok()) {
+                                cfg.favorites.retain(|p| p != &path);
+                                if on {
+                                    cfg.favorites.push(path)
+                                }
+                            }
+                            a.status("Favorites updated")
+                        } else if a.svc() == 1 {
+                            let ids: Vec<String> = tracks
+                                .iter()
+                                .filter(|t| t.kind == "track")
+                                .map(|t| t.id.clone())
+                                .collect();
+                            if ids.is_empty() {
+                                return;
+                            }
+                            let services = a.services.clone();
+                            let app = a.clone();
+                            let op = if on { "like" } else { "unlike" };
+                            a.services.task(
+                                async move { services.dispatch(1, op, vec![json!(ids)]).await },
+                                move |res| match res {
+                                    Ok(_) => {
+                                        app.status(if on {
+                                            "Starred on Navidrome"
+                                        } else {
+                                            "Unstarred on Navidrome"
+                                        });
+                                        if app.lib.heading.text() == "Starred songs" {
+                                            app.browse("Starred songs");
+                                        }
+                                    }
+                                    Err(_) => app.status("Could not update Navidrome star state"),
+                                },
+                            );
+                        } else {
+                            a.remote(
+                                if on { "like" } else { "unlike" },
+                                vec![json!(tracks.iter().map(|t| &t.id).collect::<Vec<_>>())],
+                                "Favorites",
+                                false,
+                            )
                         }
-                        a.status("Favorites updated")
-                    } else {
-                        a.remote(
-                            if on { "like" } else { "unlike" },
-                            vec![json!(tracks.iter().map(|t| &t.id).collect::<Vec<_>>())],
-                            "Favorites",
-                            false,
-                        )
-                    }
-                }),
-            ))
+                    }),
+                ))
+            }
         }
         if self.svc() == 1 {
             let sel = self.lib.selected();
@@ -2075,7 +2272,8 @@ impl App {
         self.services.task(
             async move {
                 let bytes = service.cover(&t).await?;
-                tokio::task::spawn_blocking(move || {
+                let raw_copy = bytes.clone();
+                let rgb = tokio::task::spawn_blocking(move || {
                     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
                         .with_guessed_format()
                         .ok()?;
@@ -2094,23 +2292,31 @@ impl App {
                     )
                 })
                 .await
-                .ok()?
+                .ok()
+                .flatten();
+                Some((rgb, raw_copy))
             },
-            move |data| {
+            move |decoded| {
                 if !a.lib.is_current(id) {
                     return;
                 }
-                if let (Some(pic), Some(data)) = (image.upgrade(), data) {
-                    let pix = gtk::gdk_pixbuf::Pixbuf::from_mut_slice(
-                        data,
-                        gtk::gdk_pixbuf::Colorspace::Rgb,
-                        false,
-                        8,
-                        142,
-                        142,
-                        426,
-                    );
-                    pic.set_from_pixbuf(Some(&pix));
+                if let (Some(pic), Some((rgb, raw))) = (image.upgrade(), decoded) {
+                    let pix = if let Some(data) = rgb {
+                        Some(gtk::gdk_pixbuf::Pixbuf::from_mut_slice(
+                            data,
+                            gtk::gdk_pixbuf::Colorspace::Rgb,
+                            false,
+                            8,
+                            142,
+                            142,
+                            426,
+                        ))
+                    } else {
+                        skin::decode_square_fallback(&raw, 142)
+                    };
+                    if let Some(pix) = pix {
+                        pic.set_from_pixbuf(Some(&pix));
+                    }
                 }
                 a.load_cards(id, todo);
             },

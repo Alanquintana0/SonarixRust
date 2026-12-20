@@ -17,6 +17,7 @@ impl Table {
     pub fn new(full: bool) -> Self {
         let mut types = vec![String::static_type(); 5];
         types.push(gtk::gdk_pixbuf::Pixbuf::static_type());
+        types.push(String::static_type());
         let model = ListStore::new(&types);
         let tree = TreeView::with_model(&model);
         if !full {
@@ -49,6 +50,9 @@ impl Table {
             }
             gtk::prelude::TreeViewColumnExt::pack_start(&col, &r, true);
             gtk::prelude::TreeViewColumnExt::add_attribute(&col, &r, "text", i as i32);
+            if !full {
+                gtk::prelude::TreeViewColumnExt::add_attribute(&col, &r, "foreground", 6);
+            }
             col.set_title(name);
             col.set_sizing(gtk::TreeViewColumnSizing::Fixed);
             col.set_fixed_width(widths[i]);
@@ -80,6 +84,7 @@ impl Table {
             } else {
                 t.label()
             };
+            let color = COLORS.get(t.service).copied().unwrap_or(COLORS[0]);
             self.model.insert_with_values(
                 None,
                 &[
@@ -91,6 +96,7 @@ impl Table {
                     (2, &t.artist),
                     (3, &t.album),
                     (4, &duration(t.dur)),
+                    (6, &color),
                 ],
             );
         }

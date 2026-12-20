@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::error::CoreResult;
 pub const MAIN_PORT: u16 = 8888;
-const MAX_PROXY_URLS: usize = 512;
+const MAX_PROXY_URLS: usize = 4096;
 
 #[derive(Default)]
 pub struct StreamProxyRegistry {
@@ -45,6 +45,13 @@ impl StreamProxyRegistry {
         let token = Uuid::new_v4().simple().to_string();
         let mut map = self.by_token.lock().unwrap();
         let mut order = self.order.lock().unwrap();
+        let has_client = client.is_some();
+        if let Some((existing_token, _)) = map
+            .iter()
+            .find(|(_, (url, c))| url == upstream_url && c.is_some() == has_client)
+        {
+            return Some(existing_token.clone());
+        }
         while order.len() >= MAX_PROXY_URLS {
             if let Some(old) = order.pop_front() {
                 map.remove(&old);
@@ -149,6 +156,9 @@ async fn proxy_stream(
     let mut builder = client
         .get(&upstream)
         .header(header::USER_AGENT, "Soranix/1.0");
+    if let Some(accept) = req_headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) {
+        builder = builder.header(header::ACCEPT, accept);
+    }
     if let Some(range) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         builder = builder.header(header::RANGE, range);
     }

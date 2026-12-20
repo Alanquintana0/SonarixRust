@@ -78,26 +78,51 @@ pub fn skin(bytes: &[u8]) -> Result<Sheets, String> {
     }
     Ok(map)
 }
+pub fn decode_pixbuf_fallback(data: &[u8], max_size: i32) -> Option<Pixbuf> {
+    use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+    loader.write(data).ok()?;
+    loader.close().ok()?;
+    let pix = loader.pixbuf()?;
+    if pix.width() > max_size || pix.height() > max_size {
+        let scale = max_size as f64 / pix.width().max(pix.height()) as f64;
+        let nw = (pix.width() as f64 * scale).round().max(1.) as i32;
+        let nh = (pix.height() as f64 * scale).round().max(1.) as i32;
+        return pix.scale_simple(nw, nh, gtk::gdk_pixbuf::InterpType::Bilinear);
+    }
+    Some(pix)
+}
+pub fn decode_square_fallback(data: &[u8], side: i32) -> Option<Pixbuf> {
+    use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+    loader.write(data).ok()?;
+    loader.close().ok()?;
+    let pix = loader.pixbuf()?;
+    pix.scale_simple(side, side, gtk::gdk_pixbuf::InterpType::Bilinear)
+}
 pub fn decode(data: &[u8], size: u32) -> Option<Pixbuf> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(size);
-    limits.max_image_height = Some(size);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?.into_rgb8();
-    let (w, h) = img.dimensions();
-    Some(Pixbuf::from_mut_slice(
-        img.into_raw(),
-        gtk::gdk_pixbuf::Colorspace::Rgb,
-        false,
-        8,
-        w as i32,
-        h as i32,
-        (w * 3) as i32,
-    ))
+    if let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
+    {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(size);
+        limits.max_image_height = Some(size);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        if let Ok(decoded) = reader.decode() {
+            let img = decoded.into_rgb8();
+            let (w, h) = img.dimensions();
+            return Some(Pixbuf::from_mut_slice(
+                img.into_raw(),
+                gtk::gdk_pixbuf::Colorspace::Rgb,
+                false,
+                8,
+                w as i32,
+                h as i32,
+                (w * 3) as i32,
+            ));
+        }
+    }
+    decode_pixbuf_fallback(data, size as i32)
 }
 pub fn pixel(art: &Sheets, key: &str, x: i32, y: i32) -> Option<[u8; 3]> {
     let p = art.get(key)?;

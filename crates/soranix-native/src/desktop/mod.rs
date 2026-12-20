@@ -38,6 +38,55 @@ use std::{
 };
 use ui::*;
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct SavedTrack {
+    pub service: usize,
+    pub id: String,
+    pub kind: String,
+    pub artist: String,
+    pub album: String,
+    pub dur: u64,
+    pub title: String,
+    pub cover: String,
+    pub uri: String,
+}
+impl SavedTrack {
+    pub fn from_track(t: &Track) -> Self {
+        Self {
+            service: t.service,
+            id: t.id.clone(),
+            kind: t.kind.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            dur: t.dur,
+            title: t.title.clone(),
+            cover: t.cover.clone(),
+            uri: t.uri.to_string(),
+        }
+    }
+    pub fn to_track(&self) -> Option<Track> {
+        let uri = url::Url::parse(&self.uri)
+            .ok()
+            .unwrap_or_else(|| url::Url::parse("about:blank").unwrap());
+        Some(Track {
+            service: self.service,
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            dur: self.dur,
+            title: self.title.clone(),
+            cover: self.cover.clone(),
+            uri,
+        })
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct MixedPlaylist {
+    pub name: String,
+    pub tracks: Vec<SavedTrack>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -87,6 +136,7 @@ struct Settings {
     recent: Vec<PathBuf>,
     yt_recent: Vec<ytm::Bookmark>,
     yt_favorites: Vec<ytm::Bookmark>,
+    mixed_playlists: Vec<MixedPlaylist>,
     rolled: Vec<usize>,
     sizes: Vec<(i32, i32)>,
     positions: Vec<(i32, i32)>,
@@ -140,6 +190,7 @@ impl Default for Settings {
             recent: vec![],
             yt_recent: vec![],
             yt_favorites: vec![],
+            mixed_playlists: vec![],
             rolled: vec![],
             sizes: vec![],
             positions: vec![],
@@ -428,9 +479,6 @@ impl App {
         let Some(t) = self.p.borrow().queue.current().cloned() else {
             return;
         };
-        if self.svc() != t.service {
-            self.service(t.service);
-        }
         self.comments_feed.borrow_mut().clear();
         self.sync_now();
         self.resume_video();
@@ -537,6 +585,18 @@ impl App {
             let mut c = self.cfg.borrow_mut();
             ytm::Bookmark::update(&mut c.yt_recent, &t, true);
             c.yt_recent.truncate(100);
+        }
+        let next_yt = {
+            let p = self.p.borrow();
+            p.queue
+                .upcoming()
+                .first()
+                .and_then(|&i| p.queue.tracks.get(i))
+                .filter(|next| next.service == YT && !next.id.is_empty())
+                .map(|next| next.id.clone())
+        };
+        if let Some(next_id) = next_yt {
+            self.services.rt.spawn(ytm::prefetch(next_id));
         }
         if let Ok(path) = t.uri.to_file_path() {
             let mut cfg = self.cfg.borrow_mut();

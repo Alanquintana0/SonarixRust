@@ -173,10 +173,16 @@ impl Services {
         Some(uri)
     }
     pub async fn cover(&self, t: &Track) -> Option<Vec<u8>> {
+        if t.service == 1 && !t.cover.is_empty() {
+            if let Some(bytes) = self.nd.fetch_cover(&t.cover).await {
+                return Some(bytes);
+            }
+        }
         let uri = self.media_uri(t.service, &t.cover).await?;
         let mut resp = self
             .client
             .get(uri)
+            .header(reqwest::header::ACCEPT, "image/jpeg, image/png, image/*;q=0.5")
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
