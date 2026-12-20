@@ -5,8 +5,36 @@ pub(super) struct WindowGroup {
     pub visible: RefCell<Option<Vec<bool>>>,
     comments: Cell<bool>,
     background: Cell<bool>,
+    raising: Cell<bool>,
 }
 impl App {
+    fn raise_group(&self, focused: usize) {
+        if self.group.background.get() || self.group.raising.replace(true) {
+            return;
+        }
+        for (i, w) in self.windows.iter().enumerate() {
+            if i != focused && w.is_visible() {
+                if let Some(gw) = w.window() {
+                    gw.raise();
+                }
+            }
+        }
+        if let Some(w) = self.now.comments.get() {
+            if w.is_visible() {
+                if let Some(gw) = w.window() {
+                    gw.raise();
+                }
+            }
+        }
+        if let Some(w) = self.windows.get(focused) {
+            if w.is_visible() {
+                if let Some(gw) = w.window() {
+                    gw.raise();
+                }
+            }
+        }
+        self.group.raising.set(false);
+    }
     fn park_panels(&self) {
         if self.group.visible.borrow().is_some() {
             return;
@@ -37,6 +65,7 @@ impl App {
         main.show();
         main.deiconify();
         self.restore_panels();
+        self.raise_group(0);
         main.present();
     }
     fn restore_panels(&self) {
@@ -70,21 +99,28 @@ impl App {
                     if e.new_window_state().contains(WindowState::ICONIFIED) {
                         a.park_panels()
                     } else {
-                        a.restore_panels()
+                        a.restore_panels();
+                        a.raise_group(0);
                     }
                 }
             }
             glib::Propagation::Proceed
         });
-        // Some taskbars activate the player before sending the restored state.
-        let weak = Rc::downgrade(self);
-        main.connect_is_active_notify(move |w| {
-            if w.is_active() {
-                if let Some(a) = weak.upgrade() {
-                    a.restore_panels()
+        // Raising the taskbar item or any Soranix window brings all visible
+        // panels above other apps without stealing focus from the clicked window.
+        for (i, win) in self.windows.iter().enumerate() {
+            let weak = Rc::downgrade(self);
+            win.connect_is_active_notify(move |w| {
+                if w.is_active() {
+                    if let Some(a) = weak.upgrade() {
+                        if i == 0 {
+                            a.restore_panels();
+                        }
+                        a.raise_group(i);
+                    }
                 }
-            }
-        });
+            });
+        }
     }
     pub(super) fn tray_lost(&self) {
         if self.group.background.get() {
