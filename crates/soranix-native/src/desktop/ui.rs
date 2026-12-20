@@ -606,6 +606,7 @@ impl App {
             v.connect_draw(move |view, c| {
                 let (width, height) = (view.width_request(), view.height_request());
                 let p = a.p.borrow();
+                let _ = c.save();
                 match i {
                     0 => {
                         let z = width as f64 / 550.;
@@ -627,6 +628,13 @@ impl App {
                         frame(&p, c, "VISUALIZER", width, height);
                         a.draw_visual(&p, c, width, height);
                     }
+                }
+                let _ = c.restore();
+                if matches!(i, 0 | 2 | 3 | 5 | 6)
+                    && !(i == 0 && p.shaded)
+                    && !a.rolls.borrow().contains_key(&i)
+                {
+                    resize::draw_grip(&p, c, width, height);
                 }
                 glib::Propagation::Stop
             });
@@ -927,8 +935,6 @@ impl App {
                 self.external_command("Stop", None);
                 self.stop();
             }
-            _ if matches!(self.svc(), YT | SP) => self.prompt_link(),
-            _ if self.svc() == 0 => self.files(true),
             _ => self.toggle(3),
         }
     }

@@ -5,7 +5,49 @@ pub struct Panel {
     pub(super) fixed: gtk::Fixed,
     initial: (i32, i32),
     children: Vec<(gtk::Widget, i32, i32, i32, i32)>,
-    pub grip: gtk::DrawingArea,
+    pub grip: gtk::EventBox,
+}
+
+pub fn draw_grip(p: &Player, c: &gtk::cairo::Context, width: i32, height: i32) {
+    let (hi, lo) = if p.classic {
+        ([0xa6, 0xa6, 0xc4], [0x14, 0x14, 0x22])
+    } else {
+        let pal = skin::palette(&p.art);
+        let mix = |x: u8, y: u8| ((x as u16 * 2 + y as u16) / 3).min(255) as u8;
+        let hi = [
+            mix(pal.border_hi[0], pal.label[0]),
+            mix(pal.border_hi[1], pal.label[1]),
+            mix(pal.border_hi[2], pal.label[2]),
+        ];
+        (hi, pal.border_lo)
+    };
+    let _ = c.save();
+    c.translate((width - 18) as f64, (height - 18) as f64);
+    c.set_line_cap(gtk::cairo::LineCap::Round);
+    for offset in [4.5, 9.0, 13.5] {
+        c.set_source_rgba(
+            lo[0] as f64 / 255.,
+            lo[1] as f64 / 255.,
+            lo[2] as f64 / 255.,
+            0.65,
+        );
+        c.set_line_width(1.3);
+        c.move_to(offset + 1., 17.);
+        c.line_to(17., offset + 1.);
+        let _ = c.stroke();
+
+        c.set_source_rgba(
+            hi[0] as f64 / 255.,
+            hi[1] as f64 / 255.,
+            hi[2] as f64 / 255.,
+            0.88,
+        );
+        c.set_line_width(1.4);
+        c.move_to(offset, 16.5);
+        c.line_to(16.5, offset);
+        let _ = c.stroke();
+    }
+    let _ = c.restore();
 }
 
 impl App {
@@ -23,31 +65,26 @@ impl App {
                 (w, x, y, width, height)
             })
             .collect();
-        let grip = gtk::DrawingArea::new();
+        let grip = gtk::EventBox::new();
+        grip.set_visible_window(false);
+        grip.set_above_child(true);
         grip.set_tooltip_text(Some(if i == 0 {
             "Drag to scale player"
         } else {
             "Drag to resize"
         }));
         put(f, &grip, initial.0 - 18, initial.1 - 18, 18, 18);
-        grip.connect_draw(|_, c| {
-            c.set_source_rgb(0.15, 0.15, 0.22);
-            let _ = c.paint();
-            c.set_source_rgb(0.65, 0.65, 0.77);
-            c.set_line_width(2.);
-            for offset in [2., 9.] {
-                c.move_to(offset, 17.);
-                c.line_to(17., offset);
-                let _ = c.stroke();
+        grip.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON1_MOTION_MASK
+                | gdk::EventMask::ENTER_NOTIFY_MASK,
+        );
+        grip.connect_enter_notify_event(|_, e| {
+            if let Some(w) = e.window() {
+                w.set_cursor(gdk::Cursor::from_name(&w.display(), "se-resize").as_ref());
             }
-            glib::Propagation::Stop
+            glib::Propagation::Proceed
         });
-        grip.connect_realize(|g| {
-            if let Some(w) = g.window() {
-                w.set_cursor(gdk::Cursor::from_name(&w.display(), "se-resize").as_ref())
-            }
-        });
-        grip.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON1_MOTION_MASK);
         let origin = Rc::new(Cell::new((0, 0)));
         let start = origin.clone();
         let v = view.clone();

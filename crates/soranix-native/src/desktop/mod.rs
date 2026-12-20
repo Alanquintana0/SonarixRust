@@ -96,7 +96,7 @@ struct Settings {
     hide_lyrics: bool,
     lyrics_theme: String,
     covers: bool,
-    logo: bool,
+    hide_logo: bool,
     language: usize,
     on_top: bool,
     taskbar: bool,
@@ -146,7 +146,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             covers: true,
-            logo: false,
+            hide_logo: false,
             language: 0,
             on_top: false,
             taskbar: false,
@@ -653,7 +653,7 @@ impl App {
         cfg.hide_lyrics = !self.now.lyrics.get();
         cfg.comments_geometry = self.now.geometry.get();
         cfg.visual = self.visual.get();
-        cfg.logo = p.logo;
+        cfg.hide_logo = !p.logo;
         if cfg.resume && p.state() != State::Null {
             cfg.cue = p
                 .queue
@@ -749,7 +749,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         mono: false,
         scroll_start: std::time::Instant::now(),
         external: None,
-        logo: cfg.logo,
+        logo: !cfg.hide_logo,
         classic: cfg.skin == "Soranix",
         art,
         regions,

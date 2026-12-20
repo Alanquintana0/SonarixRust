@@ -554,27 +554,38 @@ impl App {
         }
     }
     fn load_playlists(self: &Rc<Self>) {
+        let svc = self.svc();
+        if !matches!(svc, 1 | 2 | 5 | 6) {
+            return;
+        }
         self.clear_playlists();
         let generation = self.lib.playlist_version.get();
         let services = self.services.clone();
         let a = self.clone();
+        let heading = if svc == 6 { "Stations" } else { "Playlists" };
         self.services.task(
-            async move { services.dispatch(1, "playlists", vec![]).await },
+            async move { services.dispatch(svc, "playlists", vec![]).await },
             move |result| {
-                if generation != a.lib.playlist_version.get() || a.svc() != 1 {
+                if generation != a.lib.playlist_version.get() || a.svc() != svc {
                     return;
                 }
                 let Ok(Value::Array(rows)) = result else {
                     if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
-                        h.set_text("Playlists");
+                        h.set_text(heading);
                     }
                     return;
                 };
+                let rows: Vec<Value> = rows
+                    .into_iter()
+                    .filter(|r| {
+                        !(svc == 6 && r["quickMix"].as_bool().unwrap_or(false))
+                    })
+                    .collect();
                 if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
                     if rows.is_empty() {
-                        h.set_text("Playlists");
+                        h.set_text(heading);
                     } else {
-                        h.set_text(&format!("Playlists ({})", rows.len()));
+                        h.set_text(&format!("{heading} ({})", rows.len()));
                     }
                 }
                 for row in rows.iter().take(50) {
@@ -878,8 +889,8 @@ impl App {
         for child in l.side.children() {
             l.side.remove(&child)
         }
-        let mut entries = if svc == 0 {
-            vec![
+        let entries: Vec<&'static str> = match svc {
+            0 => vec![
                 "Across your services",
                 "Favorites",
                 "Recent",
@@ -889,20 +900,10 @@ impl App {
                 "Artists",
                 "Folders",
                 "Shortcuts",
-                "+ Add Soranix downloads",
-            ]
-        } else {
-            vec![
-                "Home",
-                "Favorites",
-                "Songs",
-                "Albums",
-                "Artists",
-                "Playlists",
-            ]
-        };
-        if svc == 1 {
-            entries = vec![
+                "Skins",
+                "Settings",
+            ],
+            1 => vec![
                 "Find music",
                 "Search Navidrome",
                 "Discover new music",
@@ -914,22 +915,81 @@ impl App {
                 "Playlists",
                 "Account",
                 "Log out",
-            ];
-        }
-        if svc == 2 {
-            entries.push("Music libraries")
-        }
-        if matches!(svc, 3 | 4 | 6) {
-            entries.retain(|e| !matches!(*e, "Albums" | "Artists"))
-        }
-        if svc == 3 {
-            entries.retain(|e| *e != "Playlists")
-        }
-        if svc != 0 && svc != 1 && ![3, 4].contains(&svc) {
-            entries.push("Sign out")
-        }
-        if svc == YT {
-            entries = vec![
+                "Skins",
+                "Settings",
+            ],
+            2 => vec![
+                "Find music",
+                "Search Plex",
+                "Discover new music",
+                "Your library",
+                "Top rated songs",
+                "Top rated albums",
+                "Top rated artists",
+                "Libraries",
+                "Playlists",
+                "Account",
+                "Connect with Server URL & Token",
+                "Log out",
+                "Skins",
+                "Settings",
+            ],
+            3 => vec![
+                "Find music",
+                "Search Radio",
+                "Discover new music",
+                "Your library",
+                "Favorite stations",
+                "Open stream",
+                "Skins",
+                "Settings",
+            ],
+            4 => vec![
+                "Find music",
+                "Search TuneIn",
+                "Discover new music",
+                "Your library",
+                "Favorite stations",
+                "Browse TuneIn",
+                "Trending",
+                "Local radio",
+                "Music",
+                "News & talk",
+                "Sports",
+                "By location",
+                "By language",
+                "Podcasts",
+                "Open stream",
+                "Skins",
+                "Settings",
+            ],
+            5 => vec![
+                "Find music",
+                "Search SoundCloud",
+                "Discover new music",
+                "Your library",
+                "Likes",
+                "Playlists",
+                "Account",
+                "Sign in with authorized token",
+                "Log out",
+                "Skins",
+                "Settings",
+            ],
+            6 => vec![
+                "Find music",
+                "Search Pandora",
+                "Discover new music",
+                "Your library",
+                "Shuffle (all stations)",
+                "Stations",
+                "Account",
+                "Sign in to Pandora",
+                "Log out",
+                "Skins",
+                "Settings",
+            ],
+            YT => vec![
                 "Across your services",
                 "Favorites",
                 "Recent",
@@ -940,30 +1000,105 @@ impl App {
                 "Open track link…",
                 "Skins",
                 "Settings",
-            ];
-        } else if svc == 1 {
-            entries.extend(["Skins", "Settings"]);
-        } else {
-            entries.extend(["Open stream", "Skins", "Settings"]);
-        }
+            ],
+            _ => vec!["Skins", "Settings"],
+        };
+        let dl_dir = glib::user_special_dir(glib::UserDirectory::Downloads);
+        let folders = self.cfg.borrow().folders.clone();
+        let dl_added = dl_dir
+            .as_ref()
+            .is_some_and(|d| folders.iter().any(|f| f == d));
+        let pack_heading = |text: &str| {
+            let h = gtk::Label::new(Some(text));
+            h.set_xalign(0.);
+            h.set_margin_start(6);
+            h.set_margin_top(6);
+            h.set_widget_name("status");
+            l.side.pack_start(&h, false, false, 0);
+            h
+        };
+        let style_side_btn = |b: &gtk::Button| {
+            let a = self.clone();
+            b.connect_clicked(move |button| a.mark_active(button));
+            b.set_halign(gtk::Align::Fill);
+            if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                label.set_xalign(0.);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_max_width_chars(1);
+            }
+            l.side.pack_start(b, false, false, 0);
+        };
         for entry in entries {
+            if svc == 0 && entry == "Folders" {
+                let title = if folders.is_empty() {
+                    "Folders".into()
+                } else {
+                    format!("Folders ({})", folders.len())
+                };
+                pack_heading(&title);
+                if folders.is_empty() {
+                    let a = self.clone();
+                    let b = plain_button("No folders yet — click Open folder", move || {
+                        a.files(true)
+                    });
+                    style_side_btn(&b);
+                } else {
+                    for folder in &folders {
+                        let name = folder
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+                        let dir = folder.clone();
+                        let heading = name.clone();
+                        let a = self.clone();
+                        let b = plain_button(&name, move || {
+                            let rows: Vec<Track> = a
+                                .lib
+                                .all
+                                .borrow()
+                                .iter()
+                                .filter(|t| {
+                                    t.uri
+                                        .to_file_path()
+                                        .is_ok_and(|p| p.starts_with(&dir))
+                                })
+                                .cloned()
+                                .collect();
+                            a.lib.show(rows, &heading);
+                            a.sort_rows();
+                        });
+                        style_side_btn(&b);
+                    }
+                }
+                continue;
+            }
+            if svc == 0 && entry == "Shortcuts" {
+                if !dl_added {
+                    pack_heading("Shortcuts");
+                    let a = self.clone();
+                    let b = plain_button("+ Add Soranix downloads", move || {
+                        a.browse("+ Add Soranix downloads")
+                    });
+                    style_side_btn(&b);
+                }
+                continue;
+            }
             if matches!(
                 entry,
                 "Across your services"
                     | "My music"
-                    | "Shortcuts"
                     | "Find music"
                     | "Your library"
+                    | "Browse TuneIn"
                     | "Account"
-            ) || (svc == 1 && entry == "Playlists")
+            ) || (matches!(svc, 1 | 2 | 5) && entry == "Playlists")
+                || (svc == 6 && entry == "Stations")
             {
-                let h = gtk::Label::new(Some(entry));
-                h.set_xalign(0.);
-                h.set_margin_start(6);
-                h.set_margin_top(6);
-                h.set_widget_name("status");
-                l.side.pack_start(&h, false, false, 0);
-                if svc == 1 && entry == "Playlists" {
+                let h = pack_heading(entry);
+                if (matches!(svc, 1 | 2 | 5) && entry == "Playlists")
+                    || (svc == 6 && entry == "Stations")
+                {
                     l.playlist_heading.replace(Some(h));
                     l.side.pack_start(&l.playlist_box, false, false, 0);
                 }
@@ -990,15 +1125,7 @@ impl App {
             if matches!(entry, "All songs" | "Home" | "Discover new music") {
                 b.set_widget_name("active")
             }
-            let a = self.clone();
-            b.connect_clicked(move |button| a.mark_active(button));
-            b.set_halign(gtk::Align::Fill);
-            if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
-                label.set_xalign(0.);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                label.set_max_width_chars(1);
-            }
-            l.side.pack_start(&b, false, false, 0);
+            style_side_btn(&b);
         }
         if svc == 0 && l.all.borrow().is_empty() {
             self.lib.show(vec![], "All songs");
@@ -1126,7 +1253,15 @@ impl App {
     }
     pub(super) fn browse(self: &Rc<Self>, name: &'static str) {
         match name {
-            "Search YouTube Music" | "Search Navidrome" | "Search Spotify" | "Search catalog" => {
+            "Search YouTube Music"
+            | "Search Navidrome"
+            | "Search Spotify"
+            | "Search Plex"
+            | "Search Radio"
+            | "Search TuneIn"
+            | "Search SoundCloud"
+            | "Search Pandora"
+            | "Search catalog" => {
                 self.lib.query.grab_focus();
                 self.lib.query.select_region(0, -1);
             }
@@ -1138,8 +1273,41 @@ impl App {
             "All songs" if self.svc() == 1 => {
                 self.remote("allSongs", vec![Value::Null], "All songs", false)
             }
-            "Starred songs" => self.remote("liked", vec![], name, false),
-            "Starred albums" | "Starred artists" => self.remote("starredMore", vec![], name, false),
+            "Starred songs"
+            | "Top rated songs"
+            | "Favorite stations"
+            | "Likes"
+            | "Shuffle (all stations)" => self.remote("liked", vec![], name, false),
+            "Starred albums" | "Starred artists" | "Top rated albums" | "Top rated artists" => {
+                self.remote("starredMore", vec![], name, false)
+            }
+            "Trending" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=trending")], name, false)
+            }
+            "Local radio" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=local")], name, false)
+            }
+            "Music" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=music")], name, false)
+            }
+            "News & talk" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=talk")], name, false)
+            }
+            "Sports" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=sports")], name, false)
+            }
+            "By location" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("id=r0")], name, false)
+            }
+            "By language" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=lang")], name, false)
+            }
+            "Podcasts" if self.svc() == 4 => {
+                self.remote("browse", vec![json!("c=podcast")], name, false)
+            }
+            "Connect with Server URL & Token"
+            | "Sign in with authorized token"
+            | "Sign in to Pandora" => self.login(),
             "Open track link…" => self.prompt_link(),
             "Connect…" => self.connect_catalog(),
             "Disconnect" => {
@@ -1186,11 +1354,11 @@ impl App {
                     self.add_folder(dir)
                 }
             }
-            "Sign out" => {
+            "Sign out" | "Log out" => {
                 self.stop();
                 self.remote("logout", vec![], "Signed out", false)
             }
-            "Music libraries" => self.select_remote("sections", vec![]),
+            "Music libraries" | "Libraries" => self.select_remote("sections", vec![]),
             "Playlists" => self.remote("playlists", vec![], name, false),
             "Favorites" | "Recent" if self.svc() == YT => {
                 let c = self.cfg.borrow();
@@ -1293,7 +1461,7 @@ impl App {
             return;
         }
         if self.svc() != 0 {
-            self.remote("home", vec![], "Home", false);
+            self.remote("home", vec![], "Discover new music", false);
             return;
         }
         let cfg = self.cfg.borrow();
@@ -1482,7 +1650,7 @@ impl App {
                     Ok(v) => {
                         let mut rows = if append { a.lib.rows.take() } else { vec![] };
                         let data = if op == "starredMore" {
-                            &v[if name == "Starred albums" {
+                            &v[if name.ends_with("albums") {
                                 "albums"
                             } else {
                                 "artists"
@@ -1492,19 +1660,22 @@ impl App {
                         };
                         rows.extend(services::items(svc, data));
 
-                        if svc == 1 && op == "home" {
+                        if matches!(svc, 1 | 2 | 5 | 6) && op == "home" {
                             a.load_playlists();
                         }
                         let count = rows.len();
-                        let nd_cards = svc == 1
+                        let show_as_cards = (matches!(svc, 1 | 2)
                             && (op == "starredMore"
                                 || (op == "findPage"
                                     && matches!(
                                         a.lib.filter.borrow().as_str(),
                                         "albums" | "artists"
-                                    )));
-                        if nd_cards {
-                            a.show_cards(rows, &name, "Navidrome");
+                                    ))))
+                            || (svc == 4
+                                && op == "browse"
+                                && rows.iter().any(|r| r.kind != "track"));
+                        if show_as_cards {
+                            a.show_cards(rows, &name, NAMES[svc]);
                         } else {
                             a.lib.show(rows, &name);
                         }
@@ -1533,7 +1704,7 @@ impl App {
                             a.lib.nd_account.take();
                             a.clear_playlists();
                             if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
-                                h.set_text("Playlists");
+                                h.set_text(if svc == 6 { "Stations" } else { "Playlists" });
                             }
                             if svc == 1 {
                                 a.service(1);

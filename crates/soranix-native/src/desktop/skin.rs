@@ -54,6 +54,67 @@ fn shift_rgb([r, g, b]: [u8; 3], delta: i16) -> [u8; 3] {
     ]
 }
 
+fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let mix = |x: u8, y: u8| ((x as f32 * (1. - t) + y as f32 * t).round().clamp(0., 255.)) as u8;
+    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
+}
+
+fn luma([r, g, b]: [u8; 3]) -> i16 {
+    (r as i16 * 3 + g as i16 * 6 + b as i16) / 10
+}
+
+pub fn logo_colors(pal: SkinPalette) -> ([u8; 3], [u8; 3], [u8; 3]) {
+    let diamond = blend_rgb(pal.border_hi, pal.label, 0.42);
+    let outline = shift_rgb(pal.border_lo, -24);
+    let mut bolt = pal.selected;
+    if luma(bolt) < 95 {
+        bolt = shift_rgb(bolt, 68);
+    }
+    let dl = luma(diamond);
+    let bl = luma(bolt);
+    if (bl - dl).abs() < 42 {
+        bolt = shift_rgb(bolt, if dl > 128 { -64 } else { 64 });
+    }
+    (diamond, bolt, outline)
+}
+
+fn set_rgb(c: &cairo::Context, [r, g, b]: [u8; 3]) {
+    c.set_source_rgb(r as f64 / 255., g as f64 / 255., b as f64 / 255.);
+}
+
+fn draw_logo(c: &cairo::Context, pal: SkinPalette) {
+    let (diamond, bolt, outline) = logo_colors(pal);
+    let polygon = |fill: [u8; 3], points: &[(f64, f64)]| {
+        if let Some(&(x0, y0)) = points.first() {
+            c.move_to(x0, y0);
+            for &(x, y) in &points[1..] {
+                c.line_to(x, y);
+            }
+            c.close_path();
+        }
+        set_rgb(c, fill);
+        let _ = c.fill_preserve();
+        set_rgb(c, outline);
+        c.set_line_width(1.);
+        let _ = c.stroke();
+    };
+    polygon(
+        diamond,
+        &[(249., 98.), (260., 87.), (272., 99.), (261., 110.)],
+    );
+    polygon(
+        bolt,
+        &[
+            (251., 109.),
+            (258., 100.),
+            (253., 100.),
+            (269., 88.),
+            (262., 97.),
+            (267., 97.),
+        ],
+    );
+}
+
 pub fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
@@ -577,19 +638,7 @@ impl Player {
             58,
         );
         if self.logo {
-            accent(c, self.service);
-            for (x, y) in [
-                (251., 108.),
-                (258., 99.),
-                (253., 99.),
-                (269., 87.),
-                (262., 96.),
-                (267., 96.),
-            ] {
-                c.line_to(x, y);
-            }
-            c.close_path();
-            let _ = c.fill();
+            draw_logo(c, palette(&self.art));
         }
         let (pos, len) = self.time();
         let s = ((if self.remaining && len > 1 {
@@ -909,6 +958,16 @@ fn region_txt_parses_normal_and_equalizer_polygons() {
     let shape = build_shape_region(&reg.normal, 275, 116, 550, 232).unwrap();
     assert!(shape.contains_point(275, 116));
     assert!(!shape.contains_point(600, 116));
+}
+#[test]
+fn logo_colors_adapt_and_keep_contrast() {
+    for (_, data) in SKINS {
+        let art = skin(data).unwrap();
+        let pal = palette(&art);
+        let (diamond, bolt, outline) = logo_colors(pal);
+        assert!((luma(diamond) - luma(bolt)).abs() >= 30);
+        assert!(luma(outline) < luma(diamond));
+    }
 }
 #[test]
 fn bitmap_width_uses_variable_glyphs_and_excludes_trailing_spacing() {
