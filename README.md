@@ -1,76 +1,209 @@
-# Soranix nativo para Linux
+# Soranix (Rust Native)
 
-Soranix está escrito en Rust. Usa GTK 3 y Cairo para dibujar los controles y GStreamer para reproducir audio. GTK interpreta el CSS de los controles nativos. El ejecutable incluye los seis archivos de [skins](crates/soranix-native/assets/skins/CREDITS.txt) y funciona sin navegador, WebKit ni JavaScript.
+**A classic-style native desktop music player written in Rust for Spotify (Premium or Free), YouTube Music, SoundCloud, Pandora (USA), live internet radio, TuneIn stations and podcasts, your own Plex or Navidrome server, and your own local music files — for Linux, Windows, and macOS.**
 
-## Compilación
+Built with **Rust, GTK 3, Cairo, GStreamer, and `librespot`** — no Electron, no WebKit, and no JavaScript runtime. Includes six built-in Winamp [skins](crates/soranix-native/assets/skins/CREDITS.txt), dockable multi-window layout, 10-band equalizer, 17 Cairo visualizers, synced lyrics (LRCLIB + local `.lrc`), IRC-style song comments, mixed playlists across every service, Discord Rich Presence, Last.fm scrobbling, and a local HTTP/MCP API.
 
-Instala Rust estable, un compilador de C, pkg-config y los paquetes de desarrollo de GTK 3 y GStreamer 1.0. Para reproducir audio necesitas los complementos de GStreamer de tu distribución, entre ellos los grupos base y good. Los formatos disponibles dependen de los códecs instalados.
+> Unofficial, fan-made Rust port of [Soranix](https://github.com/mixooo/Soranix). Not made, endorsed, or supported by Spotify, YouTube, SoundCloud, Plex, Pandora, Navidrome, Radio Browser, TuneIn, Discord, or Last.fm. All trademarks belong to their respective owners.
 
-Desde la raíz del proyecto ejecuta
+---
 
-```sh
-cargo run --locked
-cargo test --locked --workspace
+## One player, nine ways to listen
+
+Pick a service when Soranix starts, or switch any time by clicking the logo in the bottom-right corner of the main player. Each service has its own accent color:
+
+- **Spotify** (green) — **Free** or **Premium**:
+  - **Spotify Free (no Premium, no Client ID):** signs in on `open.spotify.com` (automatic cookie capture via Chromium CDP or isolated Firefox login window, or manual `sp_dc` paste). Your library, Liked Songs, Saved Albums, playlists, and search come from Spotify, while audio plays through Soranix's YouTube Music pipeline.
+  - **Spotify Premium (direct Spotify streaming):** uses OAuth PKCE token sign-in and streams 320 kbps audio directly from Spotify via **`librespot`** into GStreamer (with full EQ, balance, and visualizers), with Spotify Connect and MPRIS support.
+- **YouTube Music** (red): Discover new music with cover cards, search (All / Songs / Videos / Albums / Artists / Playlists), direct seekable WebM/Opus audio playback (with `yt-dlp` fallback), optional 480p music video in Now Playing, local favorites and history. No account required.
+- **SoundCloud** (orange): Discover cover cards, search, Likes, playlists, and live timed song comments. Optional sign-in with your `oauth_token`.
+- **Radio** (mint green): tens of thousands of live internet radio stations from [Radio Browser](https://www.radio-browser.info/), with tabbed **Discover new music** cover cards (Top Voted, Most Played, Recently Played, Lo-Fi & Chill, Jazz, Rock, Pop, News & Talk) and local Favorite stations. No account required.
+- **TuneIn** (teal): live stations and podcasts with **Discover new music**, **Browse TuneIn** (Trending, Local radio, Music, News & talk, Sports, By location, By language, Podcasts), and local Favorite stations. No account required.
+- **Local player** (light blue): your own MP3, FLAC, M4A, OGG/Opus, and WAV files with tags, embedded/folder covers, `.lrc` lyrics, folder browsing, and sorting. No sign-in, no internet.
+- **Navidrome** (violet): any Navidrome / Subsonic / OpenSubsonic server with Discover cover cards, All songs, Starred songs/albums/artists, playlists, cover art, lyrics, scrobbling, and private PEM CA certificate support.
+- **Plex** (gold): your own Plex Media Server with Discover cover cards, Top rated songs/albums/artists, music library switching, playlists, and direct audio streaming.
+- **Pandora** (blue, USA only): your Pandora stations, Shuffle (all stations), and Discover.
+- **Mixed playlists:** combine tracks from any service (and local files) into a single playlist, color-coded by service.
+
+---
+
+## Downloads & Packaging
+
+Release artifacts are written to `target/release/bundle/`:
+
+| System | Artifact |
+|---|---|
+| Linux (x64) | `target/release/bundle/appimage/Soranix-Native_<version>_x86_64.AppImage` |
+| Windows (x64 Installer) | `target/release/bundle/windows/Soranix-<version>-Windows-x64-Setup.exe` |
+| Windows (x64 Portable) | `target/release/bundle/windows/Soranix-<version>-Windows-x64-Portable.exe` |
+| macOS (Apple Silicon / Intel) | `target/release/bundle/macos/Soranix-<version>-macOS-<arch>.dmg` |
+
+### Running the Linux AppImage
+
+```bash
+chmod +x Soranix-Native_<version>_x86_64.AppImage
+./Soranix-Native_<version>_x86_64.AppImage
 ```
 
-Para iniciar una cola desde la terminal usa `cargo run --locked -- pista1.wav pista2.flac`.
+### Windows Installer & Portable EXE
 
-## Uso
+- **Setup EXE:** installs per-user into `%LOCALAPPDATA%\Programs\Soranix` with Start Menu and Desktop shortcuts, GTK3, GStreamer, and all required DLLs bundled.
+- **Portable EXE:** self-contained single executable that unpacks its runtime into a temporary directory and stores your settings in `Soranix Data` next to the `.exe` (`SORANIX_PORTABLE_DIR`).
 
-Arrastra el triángulo inferior derecho para ajustar la biblioteca, la lista de reproducción, el visualizador o el panel de la canción actual. En el reproductor principal, el triángulo mantiene las proporciones. La aplicación guarda las dimensiones al salir. Haz clic derecho en el reproductor y elige **Settings → Reset windows to default** para recuperar la distribución inicial. La primera vez que se abre la versión de siete ventanas, se restablece la distribución de la vista previa anterior.
+---
 
-- **Open files** abre uno o más archivos. Cada selección reemplaza la cola.
-- **Open stream** acepta una URL directa de audio HTTP o HTTPS. Se muestra el nombre del servidor sin parámetros. El reproductor no guarda la URL.
-- **PL** muestra la lista de reproducción. **EQ** abre el ecualizador de diez bandas cuando está disponible el complemento de GStreamer. Los botones de reproducción aleatoria y repetición controlan la cola.
-- Al cerrar la ventana se guardan el skin, el volumen, el balance, el ecualizador y las opciones de la cola en `$XDG_CONFIG_HOME/soranix-native/settings.json` o en `~/.config/soranix-native/settings.json`.
+## Features
 
-En el reproductor principal, el título largo se desplaza automáticamente. Pulsa el reloj para alternar entre el tiempo transcurrido y el restante. Un clic en el analizador cambia entre barras, osciloscopio y pantalla apagada. El doble clic muestra u oculta el visualizador grande. El botón derecho permite elegir el modo directamente.
+### Player, windows, and skins
+- **Classic 7-window layout:** Main Player, Up Next, Playlist Editor, Soranix Library, 10-band Equalizer, Visualizer, and Now Playing (with Cover Art / Video / Synced Lyrics / Comments).
+- **Dockable & resizable windows:** drag the main player on X11 to move docked windows together; drag the transparent bottom-right grip on any panel to resize; double-click a title bar to shade/roll up; single taskbar entry for the window group.
+- **Winamp `.wsz` skins:** drop any `.wsz` skin onto Soranix or pick from the Skins menu. Includes 6 built-in skins (`Classic`, `Classic Amber`, `Classic Cherry`, `Classic Emerald`, `Bento Classified`, `Nucleo NLog`), `region.txt` window transparency masks, auto-sampled theme palettes for skins without `gen.bmp`/`genex.bmp`, and a skin-reactive pixelated Soranix badge.
+- **10-band Equalizer & 17 Visualizers:** GStreamer 10-band EQ with presets and per-song Auto-EQ; 17 native Cairo visualizer effects with optional synced lyrics and comments overlays.
+- **Now Playing:** Cover Art, optional YouTube Music video (up to 480p), synced lyrics from LRCLIB or local `.lrc` files with 0.1s timing offset controls and 10 lyrics themes.
+- **Integrations:** Discord Rich Presence, Last.fm scrobbling, system tray (Linux AppIndicator), global hotkeys (X11), call ducking (`pactl` on Linux), and a local HTTP/MCP API (`127.0.0.1:8889`).
 
-Los controles verticales **O A I D V** abren los ajustes, alternan la opción de mantener las ventanas encima, muestran la información de la canción, cambian entre tamaño normal y doble y abren el menú del analizador.
+### Keyboard shortcuts
 
-Por defecto, **X** mantiene la reproducción en segundo plano. En la bandeja del sistema, selecciona **Show Soranix** para recuperar las ventanas o **Exit** para cerrar la aplicación. Sin una bandeja disponible, el reproductor queda minimizado en la barra de tareas. Desactiva **Settings → Close to tray** para que la X cierre la aplicación.
+| Action | Keys |
+|---|---|
+| Play / pause | `Space` |
+| Classic transport | `Z` previous, `X` play, `C` pause, `V` stop, `B` next |
+| Seek ±5 seconds | `←` / `→` |
+| Volume ±5% | `↑` / `↓` (or mouse wheel over the player) |
+| Shuffle / repeat | `S` / `R` |
+| Open library | `L` (or click the **Eject `⏏`** button on the player) |
+| Double size / Settings | `O A I D V` vertical buttons on the main player |
 
-Al minimizar la ventana principal también se minimizan los paneles visibles. Al restaurarla, los paneles que habías cerrado siguen cerrados. En X11, cada panel conserva su posición al volver a abrirlo.
+---
 
-En **Now Playing**, **Cover art** y **Video** se excluyen mutuamente. El vídeo está disponible para pistas compatibles de YouTube Music y utiliza un flujo independiente de hasta 480p. Requiere yt-dlp y un decodificador de vídeo de GStreamer. Al desactivar **Lyrics**, la imagen ocupa el espacio disponible. Al apagar la portada y el vídeo, las letras se expanden.
+## Building from source (Rust)
 
-Las letras pueden proceder del servicio o de un archivo local `.lrc`. **Search** permite revisar y enviar a LRCLIB el título y el artista. Ajusta la sincronización en pasos de 0,1 segundos con las flechas. **Sync** restablece el desfase y **Theme** cambia el color del texto.
+### Prerequisites
 
-**Comments** abre una ventana con comentarios públicos de YouTube o SoundCloud. Puedes filtrar los comentarios cargados. La publicación en SoundCloud requiere una sesión válida. YouTube funciona en modo de lectura.
+- **Rust** (stable toolchain via [rustup](https://rustup.rs/))
+- **C compiler** (`gcc` / `clang`) and **`pkg-config`**
+- **GTK 3** development libraries (`gtk+-3.0`, `cairo`, `pango`, `gdk-pixbuf-2.0`)
+- **GStreamer 1.0** development libraries and plugins (`base`, `good`, `bad`, `ugly` for MP3/AAC/Opus/FLAC/HLS playback)
 
-En Navidrome, la barra lateral muestra las canciones, los álbumes y los artistas favoritos, además de accesos directos a las primeras 50 listas. **Playlists** abre la lista completa. Las miniaturas se solicitan a medida que las filas aparecen en pantalla.
+#### Linux
 
-## Alcance de la migración
+- **Fedora:**
+  ```bash
+  sudo dnf install gcc pkg-config gtk3-devel gstreamer1-devel gstreamer1-plugins-base-devel \
+      gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free
+  ```
+- **Ubuntu / Debian:**
+  ```bash
+  sudo apt install build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev \
+      libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+      gstreamer1.0-plugins-ugly gstreamer1.0-libav
+  ```
+- **Arch Linux:**
+  ```bash
+  sudo pacman -S base-devel pkgconf gtk3 gstreamer gst-plugins-base gst-plugins-good \
+      gst-plugins-bad gst-plugins-ugly
+  ```
 
-La biblioteca permite buscar canciones, consultar favoritos y volver a las pistas recientes. Puedes arrastrar archivos de audio, carpetas y skins de Winamp (`.wsz`) a la aplicación.
+#### Windows (native build via MSYS2 UCRT64)
 
-El selector incluye el reproductor local, Navidrome (Subsonic), Plex, Radio, TuneIn, SoundCloud, Pandora, YouTube Music y Spotify. Los datos de acceso se mantienen durante la sesión. Para un servidor Navidrome privado puedes elegir un certificado de confianza en formato PEM. En ese caso el reproductor utiliza un intermediario HTTP local para reproducir el audio con la confianza configurada para esa conexión.
+1. Install [MSYS2](https://www.msys2.org/) and open the **UCRT64** shell:
+   ```bash
+   pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf \
+       mingw-w64-ucrt-x86_64-gtk3 mingw-w64-ucrt-x86_64-gstreamer \
+       mingw-w64-ucrt-x86_64-gst-plugins-base mingw-w64-ucrt-x86_64-gst-plugins-good \
+       mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-gst-plugins-ugly
+   ```
+2. Install Rust with the `x86_64-pc-windows-gnu` target:
+   ```bash
+   rustup target add x86_64-pc-windows-gnu
+   ```
 
-La versión preliminar utiliza un analizador de espectro nativo. Quedan pendientes MilkDrop, el chat, la edición de letras y parte de los ajustes y traducciones.
+#### macOS (Apple Silicon & Intel via Homebrew)
 
-## Ventanas y controles
+```bash
+brew install gtk+3 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly pkg-config
+```
 
-Haz doble clic en una barra de título para plegar o desplegar la ventana. En X11, al arrastrar el reproductor se mueven también las ventanas que tocan su borde y las conectadas a ellas. Arrastra cualquier otra ventana para separarla. Con Wayland, el compositor controla el movimiento y el posicionamiento de las ventanas.
+---
 
-En el reproductor, las teclas Z, X, C, V y B corresponden a anterior, reproducir, pausa, detener y siguiente. La barra espaciadora alterna reproducción y pausa. Las flechas horizontales saltan cinco segundos y las verticales ajustan el volumen en pasos del 5 %. Pulsa S para el orden aleatorio, R para la repetición y L para abrir música.
+### Run & test
 
-## YouTube Music y Spotify en pruebas
+From the repository root:
 
-En **YouTube Music**, escribe la consulta y pulsa Intro. Puedes filtrar la lista por canciones, vídeos, álbumes, artistas o listas de reproducción. **Discover new music** muestra novedades, mezclas y listas públicas con portadas. Haz doble clic para reproducir o usa **Enqueue** para añadir canciones a la cola. Los favoritos y el historial de este servicio se guardan en el equipo. No hay inicio de sesión ni recomendaciones de una cuenta privada.
+```bash
+# Run Soranix directly
+cargo run --locked -p soranix-native
 
-El reproductor usa GStreamer. Si el servicio no devuelve una dirección de audio pública, intenta resolverla con yt-dlp. La AppImage incluye el módulo de yt-dlp y requiere Python 3 compatible en `/usr/bin/python3` para este paso. Al compilar desde el código fuente puedes instalar yt-dlp o crear el módulo con `crates/soranix-native/tools/bundle-resolver.sh /ruta/a/site-packages /ruta/al/binario/soranix-yt.pyz`, junto al ejecutable. Las restricciones del servicio pueden impedir la reproducción.
+# Run with local audio files queued from the CLI
+cargo run --locked -p soranix-native -- track1.flac track2.mp3
 
-El menú del reproductor permite importar skins clásicas y abrir su carpeta. El visualizador ofrece los 17 efectos de la interfaz clásica en Cairo. Haz clic derecho para elegir uno. Los ajustes permiten superponer letras sincronizadas y comentarios. No se incluye el motor WebGL de MilkDrop. Los atajos globales usan X11. La bandeja requiere AppIndicator y la reducción de volumen durante llamadas detecta flujos de audio con rol de teléfono mediante pactl.
-
-Spotify sigue usando un reproductor externo con controles MPRIS cuando está disponible. Su audio no pasa por el ecualizador ni por el visualizador nativo.
-
-- **Spotify** usa [OAuth con PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). Registra [la dirección de retorno](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri) `http://127.0.0.1:8888/` en tu aplicación de Spotify. Introduce el identificador público de cliente y completa la autorización en el navegador. Se solicita permiso de lectura de la biblioteca para **Liked Songs**. La vista muestra la primera página de canciones guardadas o resultados.
-
-Para compilar el ejecutable optimizado y ejecutar las pruebas habituales usa
-
-```sh
+# Build optimized release binary
 cargo build --release --locked -p soranix-native
+
+# Run unit tests
 cargo test --locked -p soranix-core -p soranix-native
 ```
 
-Las pruebas de integración marcadas como ignoradas necesitan un entorno de audio de prueba o un servidor Subsonic de prueba con HTTPS. La prueba public_catalog consulta el catálogo público de YouTube Music y necesita acceso a Internet.
+*(Ignored integration tests require a local private-CA Subsonic server or live internet access for `public_catalog`.)*
+
+---
+
+### Packaging scripts
+
+Three ready-to-run build scripts are provided in [`scripts/`](scripts/):
+
+```bash
+# 1. Linux AppImage (builds release binary + packs AppImage + verifies SHA-256)
+./scripts/build-appimage.sh
+
+# 2. Windows x64 Setup EXE + Portable EXE (cross-compiles from Linux with MinGW + NSIS)
+./scripts/build-windows.sh
+
+# 3. macOS .app bundle + .dmg (run on macOS with Homebrew GTK3 & GStreamer)
+./scripts/build-mac.sh
+```
+
+---
+
+## Project layout
+
+| Path | Description |
+|---|---|
+| `Cargo.toml` | Rust workspace manifest (`soranix-core` + `soranix-native`) |
+| `crates/soranix-core/` | Shared async service clients (Navidrome, Plex, Radio Browser, TuneIn, SoundCloud, Pandora), local tag reader, HTTP media proxy, Discord RPC, Last.fm, and local API server |
+| `crates/soranix-native/src/main.rs` | Entry point and Windows runtime/environment setup |
+| `crates/soranix-native/src/desktop/mod.rs` | Core `App` and `Player` state, GStreamer bus handling, settings persistence (`settings.json`) |
+| `crates/soranix-native/src/desktop/audio.rs` | GStreamer `playbin` pipeline, 10-band EQ, balance, spectrum analyzer, and `appsrc` PCM input for `librespot` |
+| `crates/soranix-native/src/desktop/catalog.rs` | Spotify Free (`sp_dc` / Pathfinder) and Premium (OAuth PKCE / `librespot` / Connect) integration, YTM track matching |
+| `crates/soranix-native/src/desktop/librespot_player.rs` | Native Spotify Premium 320 kbps streaming into GStreamer PCM |
+| `crates/soranix-native/src/desktop/sp_browser.rs` | Automatic Spotify login capture via Chromium CDP or isolated Firefox profile |
+| `crates/soranix-native/src/desktop/ytm.rs` | Direct YouTube Music catalog search, Discover shelves, VISIONOS stream resolution, caching, and prefetch |
+| `crates/soranix-native/src/desktop/library.rs` | Soranix Library UI, per-service sidebars, tabbed Discover cover grids, search, and mixed playlists |
+| `crates/soranix-native/src/desktop/skin.rs` | Winamp `.wsz` skin loader, `region.txt` transparency masks, auto-sampled palettes, pixelated Soranix badge |
+| `crates/soranix-native/src/desktop/classic.rs` | Built-in Soranix Classic vector/bitmap skin renderer |
+| `crates/soranix-native/src/desktop/ui.rs`, `resize.rs`, `dock.rs`, `group.rs` | Window layout, transparent resize grips, edge docking, taskbar grouping, transport controls |
+| `crates/soranix-native/src/desktop/now.rs`, `lyrics.rs`, `comments.rs`, `visual.rs` | Now Playing panel, LRCLIB/local lyrics, YouTube/SoundCloud comments, and 17 Cairo visualizers |
+| `crates/soranix-native/assets/` | Embedded built-in `.wsz` skins and app/badge icons |
+| `scripts/` | Build & packaging scripts for Linux AppImage, Windows EXEs, and macOS DMG |
+
+---
+
+## Privacy
+
+- All settings, playlists, and cached metadata stay on your machine (`~/.config/soranix-native/` on Linux, `%APPDATA%\soranix-native\` or `Soranix Data` in portable mode on Windows, `~/Library/Application Support/soranix-native/` on macOS). There is no Soranix server.
+- Visualizers analyze audio locally inside GStreamer; nothing is recorded or transmitted.
+- Local player reads only the folders and files you select.
+- Lyrics (LRCLIB), Last.fm scrobbling, Discord Rich Presence, and optional `yt-dlp` fallback are only contacted when used.
+
+---
+
+## Credits
+
+- Original Soranix project and design by [mixooo](https://github.com/mixooo/Soranix) and contributors.
+- Rust ecosystem: [gtk-rs](https://gtk-rs.org/), [gstreamer-rs](https://gitlab.freedesktop.org/gstreamer/gstreamer-rs), [librespot](https://github.com/librespot-org/librespot), [reqwest](https://github.com/seanmonstar/reqwest), [tokio](https://tokio.rs/), [axum](https://github.com/tokio-rs/axum).
+- Music & metadata services: [LRCLIB](https://lrclib.net), [Radio Browser](https://www.radio-browser.info/), [Last.fm API](https://www.last.fm/api), [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+- Built-in skins: Classic (four colors), Bento Classified by [Victhor](https://victhor.deviantart.com/), and Nucleo NLog — see [crates/soranix-native/assets/skins/CREDITS.txt](crates/soranix-native/assets/skins/CREDITS.txt).
+
+## License
+
+[MIT](LICENSE). This software is provided "as is", without warranty of any kind.

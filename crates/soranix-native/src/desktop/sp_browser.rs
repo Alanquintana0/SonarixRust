@@ -69,7 +69,21 @@ pub(super) fn find_chromium_browser() -> Option<PathBuf> {
         }
         return None;
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Arc.app/Contents/MacOS/Arc",
+        ];
+        return candidates
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         None
     }
@@ -100,7 +114,19 @@ pub(super) fn find_firefox_browser() -> Option<PathBuf> {
         }
         return None;
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let candidates = [
+            "/Applications/Firefox.app/Contents/MacOS/firefox",
+            "/Applications/LibreWolf.app/Contents/MacOS/librewolf",
+            "/Applications/Waterfox.app/Contents/MacOS/waterfox",
+        ];
+        return candidates
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         None
     }

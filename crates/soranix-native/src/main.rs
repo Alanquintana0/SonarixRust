@@ -3,7 +3,7 @@
     windows_subsystem = "windows"
 )]
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod desktop;
 
 #[cfg(target_os = "windows")]
@@ -51,15 +51,15 @@ fn configure_windows_runtime() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
     configure_windows_runtime();
     desktop::run()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn main() {
-    eprintln!("The native preview currently supports Linux and Windows only.");
+    eprintln!("Soranix currently supports Linux, Windows, and macOS.");
     std::process::exit(1);
 }

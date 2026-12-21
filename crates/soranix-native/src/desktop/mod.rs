@@ -586,6 +586,7 @@ impl App {
                 | "wasapi2sink"
                 | "wasapisink"
                 | "directsoundsink"
+                | "osxaudiosink"
         ) {
             let sink = if output.is_empty() {
                 None

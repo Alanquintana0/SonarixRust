@@ -2287,7 +2287,17 @@ async fn authorize(
     }
 }
 pub fn open(url: &str) -> bool {
-    gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok()
+    if gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("open").arg(url).spawn().is_ok();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 fn normalize_match_text(s: &str) -> String {
     s.to_lowercase()
@@ -3047,6 +3057,7 @@ impl App {
                                     | "wasapi2sink"
                                     | "wasapisink"
                                     | "directsoundsink"
+                                    | "osxaudiosink"
                             ) {
                                 let sink = if output.is_empty() {
                                     None
