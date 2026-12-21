@@ -8,15 +8,21 @@ pub struct SpotifyLogin {
     pane_free: gtk::Box,
     pane_prem: gtk::Box,
     free_btn: gtk::Button,
+    free_cancel: gtk::Button,
+    dc_toggle: gtk::Button,
     dc_box: gtk::Box,
     dc_entry: gtk::Entry,
     dc_connect: gtk::Button,
+    prem_direct_btn: gtk::Button,
+    cid_toggle: gtk::Button,
+    cid_box: gtk::Box,
     cid_entry: gtk::Entry,
     prem_btn: gtk::Button,
     err: gtk::Label,
     pub(super) visible: Cell<bool>,
     free_tab: Cell<bool>,
     dc_shown: Cell<bool>,
+    cid_shown: Cell<bool>,
 }
 impl SpotifyLogin {
     fn new() -> Self {
@@ -25,13 +31,23 @@ impl SpotifyLogin {
         scroll.set_widget_name("sp-login-scroll");
         scroll.set_no_show_all(true);
 
-        let tab_free = gtk::Button::with_label("Spotify Free (no Client ID)");
-        let tab_prem = gtk::Button::with_label("Spotify Premium (Client ID)");
+        let tab_free = gtk::Button::with_label("Spotify Free (YouTube audio)");
+        let tab_prem = gtk::Button::with_label("Spotify Premium (Direct)");
         let pane_free = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let pane_prem = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let free_btn = gtk::Button::with_label("Sign in with Spotify Free");
         free_btn.set_widget_name("sp-free-btn");
         free_btn.set_halign(gtk::Align::Start);
+
+        let free_cancel = gtk::Button::with_label("Cancel");
+        free_cancel.set_widget_name("sp-copy-btn");
+        free_cancel.set_halign(gtk::Align::Start);
+        free_cancel.set_no_show_all(true);
+
+        let dc_toggle = gtk::Button::with_label("Or paste sp_dc cookie manually");
+        dc_toggle.set_widget_name("sp-login-link");
+        dc_toggle.set_relief(gtk::ReliefStyle::None);
+        dc_toggle.set_halign(gtk::Align::Start);
 
         let dc_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         dc_box.set_no_show_all(true);
@@ -42,6 +58,19 @@ impl SpotifyLogin {
         dc_entry.set_hexpand(true);
         let dc_connect = gtk::Button::with_label("Connect");
         dc_connect.set_widget_name("sp-dc-connect");
+
+        let prem_direct_btn =
+            gtk::Button::with_label("Sign in with Spotify Premium (Direct Streaming)");
+        prem_direct_btn.set_widget_name("sp-free-btn");
+        prem_direct_btn.set_halign(gtk::Align::Start);
+
+        let cid_toggle = gtk::Button::with_label("Or use your own Developer Client ID");
+        cid_toggle.set_widget_name("sp-login-link");
+        cid_toggle.set_relief(gtk::ReliefStyle::None);
+        cid_toggle.set_halign(gtk::Align::Start);
+
+        let cid_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        cid_box.set_no_show_all(true);
 
         let cid_entry = gtk::Entry::new();
         cid_entry.set_widget_name("sp-cid-entry");
@@ -65,15 +94,21 @@ impl SpotifyLogin {
             pane_free,
             pane_prem,
             free_btn,
+            free_cancel,
+            dc_toggle,
             dc_box,
             dc_entry,
             dc_connect,
+            prem_direct_btn,
+            cid_toggle,
+            cid_box,
             cid_entry,
             prem_btn,
             err,
             visible: Cell::new(false),
             free_tab: Cell::new(true),
             dc_shown: Cell::new(false),
+            cid_shown: Cell::new(false),
         }
     }
 }
@@ -642,21 +677,30 @@ impl App {
         let free_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let a = self.clone();
         sl.free_btn.connect_clicked(move |_| {
-            if !catalog::open(
-                "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
-            ) {
-                a.set_sp_login_error("Could not open Spotify sign-in in your browser.");
-            } else {
-                a.set_sp_login_error("");
-            }
-            a.lib.sp_login.dc_shown.set(true);
-            a.lib.sp_login.dc_box.set_no_show_all(false);
-            a.lib.sp_login.dc_box.show_all();
-            a.lib.sp_login.dc_box.set_no_show_all(true);
-            a.lib.sp_login.dc_entry.grab_focus();
+            a.connect_spotify_free_window();
+        });
+        let a = self.clone();
+        sl.free_cancel.connect_clicked(move |_| {
+            a.cancel_spotify_login();
         });
         free_row.pack_start(&sl.free_btn, false, false, 0);
+        free_row.pack_start(&sl.free_cancel, false, false, 0);
         sl.pane_free.pack_start(&free_row, false, false, 2);
+
+        let a = self.clone();
+        sl.dc_toggle.connect_clicked(move |_| {
+            let show = !a.lib.sp_login.dc_shown.get();
+            a.lib.sp_login.dc_shown.set(show);
+            if show {
+                a.lib.sp_login.dc_box.set_no_show_all(false);
+                a.lib.sp_login.dc_box.show_all();
+                a.lib.sp_login.dc_box.set_no_show_all(true);
+                a.lib.sp_login.dc_entry.grab_focus();
+            } else {
+                a.lib.sp_login.dc_box.hide();
+            }
+        });
+        sl.pane_free.pack_start(&sl.dc_toggle, false, false, 0);
 
         sl.dc_box.pack_start(
             &note("Sign in on <b>open.spotify.com</b> in your browser, then copy the <b>sp_dc</b> cookie (F12 → Application / Storage → Cookies → open.spotify.com) and paste it below:"),
@@ -680,7 +724,34 @@ impl App {
         sl.pane_free.pack_start(&sl.dc_box, false, false, 4);
         inner.pack_start(&sl.pane_free, false, false, 2);
 
-        // Premium pane (Client ID + PKCE OAuth)
+        // Premium pane (librespot direct streaming + optional custom Developer Client ID)
+        sl.pane_prem.pack_start(
+            &note("Streams Spotify Premium audio directly in Soranix (320 kbps) with EQ & visualizer via <b>librespot</b>. No Developer Client ID required."),
+            false,
+            false,
+            0,
+        );
+        let a = self.clone();
+        sl.prem_direct_btn.connect_clicked(move |_| {
+            a.connect_spotify_premium_direct();
+        });
+        sl.pane_prem.pack_start(&sl.prem_direct_btn, false, false, 2);
+
+        let a = self.clone();
+        sl.cid_toggle.connect_clicked(move |_| {
+            let show = !a.lib.sp_login.cid_shown.get();
+            a.lib.sp_login.cid_shown.set(show);
+            if show {
+                a.lib.sp_login.cid_box.set_no_show_all(false);
+                a.lib.sp_login.cid_box.show_all();
+                a.lib.sp_login.cid_box.set_no_show_all(true);
+                a.lib.sp_login.cid_entry.grab_focus();
+            } else {
+                a.lib.sp_login.cid_box.hide();
+            }
+        });
+        sl.pane_prem.pack_start(&sl.cid_toggle, false, false, 0);
+
         let step1 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let s1a = gtk::Label::new(Some("1. Open "));
         s1a.set_widget_name("sp-login-note");
@@ -699,9 +770,9 @@ impl App {
         step1.pack_start(&s1a, false, false, 0);
         step1.pack_start(&dash, false, false, 0);
         step1.pack_start(&s1b, false, false, 0);
-        sl.pane_prem.pack_start(&step1, false, false, 0);
+        sl.cid_box.pack_start(&step1, false, false, 0);
 
-        sl.pane_prem.pack_start(
+        sl.cid_box.pack_start(
             &note("2. Add this <b>Redirect URI</b> exactly:"),
             false,
             false,
@@ -727,15 +798,15 @@ impl App {
         });
         code_row.pack_start(&code, false, false, 0);
         code_row.pack_start(&copy, false, false, 0);
-        sl.pane_prem.pack_start(&code_row, false, false, 0);
+        sl.cid_box.pack_start(&code_row, false, false, 0);
 
-        sl.pane_prem.pack_start(
+        sl.cid_box.pack_start(
             &note("3. In the app, open <b>User Management</b> and add the email of each Spotify account you'll sign in with (yours too)."),
             false,
             false,
             0,
         );
-        sl.pane_prem.pack_start(
+        sl.cid_box.pack_start(
             &note("4. Copy the app's <b>Client ID</b> and paste it here:"),
             false,
             false,
@@ -745,6 +816,7 @@ impl App {
         let saved_cid = self.cfg.borrow().spotify_client_id.clone();
         if !saved_cid.is_empty() {
             sl.cid_entry.set_text(&saved_cid);
+            sl.cid_shown.set(true);
         }
         let a = self.clone();
         sl.cid_entry.connect_activate(move |e| {
@@ -757,14 +829,15 @@ impl App {
         });
         cid_row.pack_start(&sl.cid_entry, true, true, 0);
         cid_row.pack_start(&sl.prem_btn, false, false, 0);
-        sl.pane_prem.pack_start(&cid_row, false, false, 2);
+        sl.cid_box.pack_start(&cid_row, false, false, 2);
 
-        sl.pane_prem.pack_start(
+        sl.cid_box.pack_start(
             &note("Needs Spotify Premium. Your login happens on Spotify's own page; this app never sees your password."),
             false,
             false,
             0,
         );
+        sl.pane_prem.pack_start(&sl.cid_box, false, false, 2);
         inner.pack_start(&sl.pane_prem, false, false, 2);
 
         inner.pack_start(&sl.err, false, false, 4);
@@ -782,7 +855,19 @@ impl App {
         put(f, &sl.scroll, 6, 26, w - 12, 430);
         sl.pane_prem.hide();
         sl.dc_box.hide();
+        if !sl.cid_shown.get() {
+            sl.cid_box.hide();
+        }
+        sl.free_cancel.hide();
         sl.tab_free.style_context().add_class("sp-tab-on");
+    }
+    pub(super) fn reveal_sp_dc_box(&self) {
+        let sl = &self.lib.sp_login;
+        sl.dc_shown.set(true);
+        sl.dc_box.set_no_show_all(false);
+        sl.dc_box.show_all();
+        sl.dc_box.set_no_show_all(true);
+        sl.dc_entry.grab_focus();
     }
     pub(super) fn set_sp_login_tab(&self, free: bool) {
         let sl = &self.lib.sp_login;
@@ -806,6 +891,13 @@ impl App {
             ctx_f.remove_class("sp-tab-on");
             sl.pane_free.hide();
             sl.pane_prem.show_all();
+            if sl.cid_shown.get() {
+                sl.cid_box.set_no_show_all(false);
+                sl.cid_box.show_all();
+                sl.cid_box.set_no_show_all(true);
+            } else {
+                sl.cid_box.hide();
+            }
         }
         sl.err.set_text("");
         self.cfg.borrow_mut().spotify_free = free;
@@ -847,6 +939,13 @@ impl App {
             } else {
                 sl.pane_free.hide();
                 sl.pane_prem.show_all();
+                if sl.cid_shown.get() {
+                    sl.cid_box.set_no_show_all(false);
+                    sl.cid_box.show_all();
+                    sl.cid_box.set_no_show_all(true);
+                } else {
+                    sl.cid_box.hide();
+                }
             }
         } else {
             sl.scroll.hide();
@@ -859,9 +958,9 @@ impl App {
         };
         if self.lib.sp_login.cid_entry.text().is_empty() && !saved_cid.is_empty() {
             self.lib.sp_login.cid_entry.set_text(&saved_cid);
+            self.lib.sp_login.cid_shown.set(true);
         }
-        let default_free = free_cfg || saved_cid.is_empty();
-        self.set_sp_login_tab(default_free);
+        self.set_sp_login_tab(free_cfg);
         self.set_sp_login_visible(true);
         self.set_sp_login_error(reason.unwrap_or(""));
     }
@@ -872,6 +971,7 @@ impl App {
         let sl = &self.lib.sp_login;
         sl.free_btn.set_sensitive(!busy);
         sl.dc_connect.set_sensitive(!busy);
+        sl.prem_direct_btn.set_sensitive(!busy);
         sl.prem_btn.set_sensitive(!busy);
         sl.tab_free.set_sensitive(!busy);
         sl.tab_prem.set_sensitive(!busy);
@@ -879,6 +979,13 @@ impl App {
             .set_label(if busy { "Checking…" } else { "Connect" });
         sl.prem_btn
             .set_label(if busy { "Connecting…" } else { "Connect" });
+        if busy {
+            sl.free_cancel.set_no_show_all(false);
+            sl.free_cancel.show();
+            sl.free_cancel.set_no_show_all(true);
+        } else {
+            sl.free_cancel.hide();
+        }
     }
     fn sort_rows(self: &Rc<Self>) {
         let i = self.lib.sortby.get();
@@ -1835,7 +1942,9 @@ impl App {
                 self.spotify_liked(None);
             } else {
                 self.lib.request_id();
-                self.show_sp_login(None);
+                if !self.try_restore_spotify_session() {
+                    self.show_sp_login(None);
+                }
             }
             return;
         }

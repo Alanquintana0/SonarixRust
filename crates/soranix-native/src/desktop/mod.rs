@@ -10,6 +10,7 @@ mod font;
 mod group;
 mod integration;
 mod library;
+mod librespot_player;
 mod lyrics;
 mod media;
 mod now;
@@ -18,6 +19,7 @@ mod queue;
 mod resize;
 mod services;
 mod skin;
+mod sp_browser;
 mod ui;
 mod visual;
 mod ytm;
@@ -220,6 +222,7 @@ struct Player {
     scroll_start: std::time::Instant,
     logo: bool,
     external: Option<media::External>,
+    librespot_clock: Option<Arc<std::sync::Mutex<librespot_player::LibrespotClock>>>,
     classic: bool,
     art: skin::Sheets,
     regions: skin::SkinRegion,
@@ -406,6 +409,7 @@ impl App {
         }
     }
     fn stop(&self) {
+        self.stop_librespot();
         self.now.stop_video();
         self.fm_now.set(false);
         self.fm_sent.set(false);
@@ -413,6 +417,7 @@ impl App {
         self.catalog.clear_connect_device();
         let mut p = self.p.borrow_mut();
         p.external = None;
+        p.librespot_clock = None;
         let _ = p.a.set(State::Null);
         p.meter = Default::default();
         p.spectrum.fill(0.);
@@ -459,6 +464,9 @@ impl App {
         self.redraw()
     }
     fn pause(self: &Rc<Self>) {
+        if self.librespot_command("PlayPause", None) {
+            return;
+        }
         if self.external_command("PlayPause", None) {
             return;
         }
@@ -757,6 +765,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         mono: false,
         scroll_start: std::time::Instant::now(),
         external: None,
+        librespot_clock: None,
         logo: !cfg.hide_logo,
         classic: cfg.skin == "Soranix",
         art,

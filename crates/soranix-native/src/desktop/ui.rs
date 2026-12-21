@@ -871,7 +871,10 @@ impl App {
     }
     fn seek_to(self: &Rc<Self>, f: f64) {
         let f = f.clamp(0., 1.);
-        if !self.external_command("Seek", Some(f)) && !self.spotify_web_command("Seek", Some(f)) {
+        if !self.librespot_command("Seek", Some(f))
+            && !self.external_command("Seek", Some(f))
+            && !self.spotify_web_command("Seek", Some(f))
+        {
             self.p.borrow().a.seek(f);
         }
     }
@@ -902,6 +905,7 @@ impl App {
                 }
             }
             1 if state == State::Paused => self.pause(),
+            1 if self.librespot_command("Play", None) => {}
             1 => {
                 if self.p.borrow().queue.current().is_none() && self.svc() == 0 {
                     let resume = self.cfg.borrow_mut().cue.take();

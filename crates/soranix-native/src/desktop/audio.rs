@@ -3,6 +3,7 @@ use gstreamer::{self as gst, prelude::*, ClockTime, State};
 
 pub struct Audio {
     pub wave: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
+    pub appsrc: std::sync::Arc<std::sync::Mutex<Option<gst::Element>>>,
     pub player: gst::Element,
     pub state: State,
     pub eq: Option<gst::Element>,
@@ -12,13 +13,30 @@ impl Audio {
     pub fn new(test: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let player = gst::ElementFactory::make("playbin").build()?;
         player.set_property_from_str("flags", "audio+soft-volume+buffering");
-        player.connect("source-setup", false, |values| {
+        let appsrc = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let appsrc_setup = appsrc.clone();
+        player.connect("source-setup", false, move |values| {
             if let Ok(src) = values[1].get::<gst::Element>() {
                 if src.find_property("user-agent").is_some() {
                     src.set_property(
                         "user-agent",
                         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                     );
+                }
+                if src.factory().is_some_and(|f| f.name() == "appsrc") {
+                    let caps = gst::Caps::builder("audio/x-raw")
+                        .field("format", "F32LE")
+                        .field("layout", "interleaved")
+                        .field("rate", 44100i32)
+                        .field("channels", 2i32)
+                        .build();
+                    src.set_property("caps", &caps);
+                    src.set_property_from_str("format", "time");
+                    src.set_property_from_str("stream-type", "stream");
+                    src.set_property("is-live", false);
+                    src.set_property("block", true);
+                    src.set_property("max-bytes", 352_800u64);
+                    *appsrc_setup.lock().unwrap() = Some(src);
                 }
             }
             None
@@ -88,6 +106,7 @@ impl Audio {
         }
         Ok(Self {
             wave,
+            appsrc,
             player,
             state: State::Null,
             eq,
@@ -95,6 +114,12 @@ impl Audio {
         })
     }
     pub fn set(&mut self, state: State) -> Result<(), gst::StateChangeError> {
+        if state == State::Null {
+            let old = self.appsrc.lock().unwrap().take();
+            if let Some(src) = old {
+                let _ = src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]);
+            }
+        }
         self.player.set_state(state)?;
         self.state = state;
         Ok(())
@@ -103,6 +128,21 @@ impl Audio {
         self.set(State::Null)?;
         self.player.set_property("uri", track.uri.as_str());
         self.set(State::Playing)
+    }
+    pub fn load_pcm(
+        &mut self,
+    ) -> Result<std::sync::Arc<std::sync::Mutex<Option<gst::Element>>>, gst::StateChangeError> {
+        self.set(State::Null)?;
+        *self.appsrc.lock().unwrap() = None;
+        self.player.set_property("uri", "appsrc://");
+        self.set(State::Playing)?;
+        Ok(self.appsrc.clone())
+    }
+    pub fn flush_pcm(&self) {
+        if let Some(src) = self.appsrc.lock().unwrap().clone() {
+            src.send_event(gst::event::FlushStart::new());
+            src.send_event(gst::event::FlushStop::new(true));
+        }
     }
     pub fn volume(&self, v: f64) {
         self.player.set_property("volume", v)
@@ -161,6 +201,40 @@ fn local_playback_with_silent_sink() {
     a.volume(0.25);
     assert!((a.player.property::<f64>("volume") - 0.25).abs() < 0.001);
     a.set(State::Playing).unwrap();
+    let msg = a
+        .player
+        .bus()
+        .unwrap()
+        .timed_pop_filtered(
+            ClockTime::from_seconds(5),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        )
+        .unwrap();
+    assert_eq!(msg.type_(), gst::MessageType::Eos);
+}
+
+#[test]
+fn pcm_appsrc_playback_with_silent_sink() {
+    gst::init().unwrap();
+    let mut a = Audio::new(true).unwrap();
+    let slot = a.load_pcm().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let src = loop {
+        if let Some(el) = slot.lock().unwrap().clone() {
+            break el;
+        }
+        assert!(std::time::Instant::now() < deadline, "appsrc was not set up");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut buf = gst::Buffer::with_size(4096 * 4 * 2).unwrap();
+    {
+        let mut map = buf.get_mut().unwrap().map_writable().unwrap();
+        map.as_mut_slice().fill(0);
+    }
+    let flow = src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&buf]);
+    assert_eq!(flow, gst::FlowReturn::Ok);
+    let eos_flow = src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]);
+    assert_eq!(eos_flow, gst::FlowReturn::Ok);
     let msg = a
         .player
         .bus()

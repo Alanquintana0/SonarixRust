@@ -15,6 +15,12 @@ pub struct External {
 }
 impl Player {
     pub fn time(&self) -> (u64, u64) {
+        if let Some(clock) = &self.librespot_clock {
+            let c = clock.lock().unwrap();
+            if c.active {
+                return c.current_time_ns();
+            }
+        }
         self.external
             .as_ref()
             .map(|e| (e.pos, e.len.max(1)))
