@@ -2457,14 +2457,14 @@ impl App {
         self.windows[3].present();
     }
     pub(super) fn connect_spotify_free_window(self: &Rc<Self>) {
-        if sp_browser::find_chromium_browser().is_none() {
+        if sp_browser::find_login_browser().is_none() {
             if !open(
                 "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
             ) {
                 self.set_sp_login_error("Could not open Spotify sign-in in your browser.");
             } else {
                 self.set_sp_login_error(
-                    "No Chromium browser found for automatic capture. Copy sp_dc and paste it below.",
+                    "No supported browser found for automatic capture. Copy sp_dc and paste it below.",
                 );
             }
             self.reveal_sp_dc_box();

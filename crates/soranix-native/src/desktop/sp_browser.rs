@@ -75,6 +75,41 @@ pub(super) fn find_chromium_browser() -> Option<PathBuf> {
     }
 }
 
+pub(super) fn find_firefox_browser() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"),
+        ];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join(r"Mozilla Firefox\firefox.exe"));
+        }
+        return candidates.into_iter().find(|p| p.is_file());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let path_var = std::env::var_os("PATH")?;
+        for name in ["firefox", "firefox-esr", "librewolf", "waterfox"] {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        return None;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+pub(super) fn find_login_browser() -> Option<PathBuf> {
+    find_chromium_browser().or_else(find_firefox_browser)
+}
+
 fn free_local_port() -> Result<u16, &'static str> {
     let listener =
         std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "Unable to allocate debug port")?;
@@ -717,10 +752,131 @@ async fn shutdown_browser(ws: Option<&mut CdpWs>, child: &mut tokio::process::Ch
     let _ = child.wait().await;
 }
 
+fn is_cookie_val_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'=')
+}
+
+fn extract_sp_dc_from_sqlite_bytes(bytes: &[u8]) -> Option<String> {
+    let needle = b"sp_dc";
+    let mut best: Option<String> = None;
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        let Some(rel) = bytes[i..].windows(needle.len()).position(|w| w == needle) else {
+            break;
+        };
+        let start = i + rel + needle.len();
+        let mut end = start;
+        while end < bytes.len() && is_cookie_val_byte(bytes[end]) && end - start < 512 {
+            end += 1;
+        }
+        let val_len = end - start;
+        if val_len >= 60 {
+            let tail_end = (end + 32).min(bytes.len());
+            if let Ok(s) = std::str::from_utf8(&bytes[start..end]) {
+                let has_host = s.ends_with(".spotify.com")
+                    || s.ends_with("spotify.com")
+                    || bytes[end..tail_end]
+                        .windows(b"spotify.com".len())
+                        .any(|w| w == b"spotify.com");
+                if has_host {
+                    let trimmed = s
+                        .trim_end_matches(".spotify.com")
+                        .trim_end_matches("spotify.com");
+                    if trimmed.len() >= 60 {
+                        best = Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        i = start;
+    }
+    best
+}
+
+fn scan_firefox_profile_sp_dc(profile_dir: &std::path::Path) -> Option<String> {
+    for name in ["cookies.sqlite-wal", "cookies.sqlite"] {
+        if let Ok(bytes) = std::fs::read(profile_dir.join(name)) {
+            if let Some(dc) = extract_sp_dc_from_sqlite_bytes(&bytes) {
+                return Some(dc);
+            }
+        }
+    }
+    None
+}
+
+async fn capture_spotify_login_firefox(
+    browser: PathBuf,
+    cancel: Arc<AtomicBool>,
+) -> Result<CapturedSpotifySession, &'static str> {
+    let profile = tempfile::Builder::new()
+        .prefix("soranix-sp-ff-")
+        .tempdir()
+        .map_err(|_| "Unable to create browser profile directory")?;
+    let _ = std::fs::write(
+        profile.path().join("user.js"),
+        "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n\
+         user_pref(\"toolkit.telemetry.reportingpolicy.firstRun\", false);\n\
+         user_pref(\"datareporting.policy.firstRunURL\", \"\");\n\
+         user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n\
+         user_pref(\"browser.sessionstore.interval\", 2000);\n",
+    );
+
+    let mut cmd = tokio::process::Command::new(&browser);
+    cmd.arg("--new-instance")
+        .arg("--no-remote")
+        .arg("--profile")
+        .arg(profile.path())
+        .arg(SPOTIFY_LOGIN_URL)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| "Could not open Firefox Spotify sign-in window.")?;
+
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("Spotify sign-in cancelled.");
+        }
+        if let Some(dc) = scan_firefox_profile_sp_dc(profile.path()) {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let final_dc = scan_firefox_profile_sp_dc(profile.path()).unwrap_or(dc);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Ok(CapturedSpotifySession {
+                sp_dc: final_dc,
+                ..Default::default()
+            });
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            if let Some(dc) = scan_firefox_profile_sp_dc(profile.path()) {
+                return Ok(CapturedSpotifySession {
+                    sp_dc: dc,
+                    ..Default::default()
+                });
+            }
+            return Err("Spotify sign-in window closed before login completed.");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    Err("Spotify sign-in timed out.")
+}
+
 pub(super) async fn capture_spotify_login(
     cancel: Arc<AtomicBool>,
 ) -> Result<CapturedSpotifySession, &'static str> {
-    let browser = find_chromium_browser().ok_or("No Chromium-based browser found.")?;
+    let Some(browser) = find_chromium_browser() else {
+        if let Some(ff) = find_firefox_browser() {
+            return capture_spotify_login_firefox(ff, cancel).await;
+        }
+        return Err("No Chromium or Firefox browser found.");
+    };
     let port = free_local_port()?;
     let profile = tempfile::tempdir().map_err(|_| "Unable to create browser profile directory")?;
 
@@ -1148,5 +1304,28 @@ mod tests {
         assert!(st.access_token.is_none());
         let sess = st.into_session("dc_val".into());
         assert!(sess.access_token.is_none());
+    }
+
+    #[test]
+    fn extract_sp_dc_from_sqlite_bytes_finds_latest_cookie() {
+        let old_val = format!("AQ{}", "a".repeat(80));
+        let new_val = format!("AQ{}", "b".repeat(120));
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"\x00\x05sp_dc");
+        raw.extend_from_slice(old_val.as_bytes());
+        raw.extend_from_slice(b".spotify.com/\x00");
+        raw.extend_from_slice(b"junk_noise");
+        raw.extend_from_slice(b"\x00\x05sp_dc");
+        raw.extend_from_slice(new_val.as_bytes());
+        raw.extend_from_slice(b".spotify.com/\x00");
+        assert_eq!(
+            extract_sp_dc_from_sqlite_bytes(&raw).as_deref(),
+            Some(new_val.as_str())
+        );
+        let mut wrong = Vec::new();
+        wrong.extend_from_slice(b"sp_dc");
+        wrong.extend_from_slice(new_val.as_bytes());
+        wrong.extend_from_slice(b"example.com");
+        assert!(extract_sp_dc_from_sqlite_bytes(&wrong).is_none());
     }
 }
