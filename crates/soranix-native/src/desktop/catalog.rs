@@ -2412,6 +2412,15 @@ impl App {
         self.catalog.spotify.borrow().is_some()
     }
     pub(super) fn spotify_is_free_mode(&self) -> bool {
+        if self
+            .catalog
+            .sp_product
+            .borrow()
+            .as_deref()
+            .is_some_and(|p| p != "premium")
+        {
+            return true;
+        }
         match self.catalog.spotify.borrow().as_ref().map(|t| &t.auth) {
             Some(SpotifyAuth::WebSession { .. }) => true,
             Some(SpotifyAuth::OAuth { .. }) => false,
@@ -2419,16 +2428,10 @@ impl App {
         }
     }
     pub(super) fn spotify_auth_label(&self) -> &'static str {
-        match self.catalog.spotify.borrow().as_ref().map(|t| &t.auth) {
-            Some(SpotifyAuth::WebSession { .. }) => "Spotify Free",
-            Some(SpotifyAuth::OAuth { .. }) => "Spotify Premium",
-            None => {
-                if self.cfg.borrow().spotify_free {
-                    "Spotify Free"
-                } else {
-                    "Spotify Premium"
-                }
-            }
+        if self.spotify_is_free_mode() {
+            "Spotify Free"
+        } else {
+            "Spotify Premium"
         }
     }
     fn sp_creds(&self) -> Option<Token> {
@@ -3002,6 +3005,7 @@ impl App {
             } else {
                 format!("spotify:track:{}", track.id)
             };
+            let mut direct_err: Option<String> = None;
             if let Some(tok) = tok.clone() {
                 app.status(&format!("Connecting to Spotify stream: {}…", track.title));
                 let eng_bg = eng.clone();
@@ -3073,6 +3077,7 @@ impl App {
                         }
                         Err(e) => {
                             eprintln!("librespot error: {e}");
+                            direct_err = Some(e);
                         }
                     }
                 }
@@ -3133,8 +3138,11 @@ impl App {
             if app.play_id.get() != id {
                 return;
             }
-            app.status("No Spotify app open — playing via YouTube Music…");
-            app.play_spotify_via_ytm(track);
+            if let Some(err) = direct_err {
+                app.status(&format!("Spotify Premium playback failed: {err}"));
+            } else {
+                app.status("Spotify Premium playback unavailable — reconnect with your token.");
+            }
         });
     }
     pub(super) fn spotify_web_command(
